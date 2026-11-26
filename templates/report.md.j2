@@ -1,0 +1,155 @@
+# Отчёт о проверке требований
+
+{% if mock %}> ⚠️ **Запуск с offline-заглушкой LLM (`{{ p.model }}`)** — отчёт построен без реальной модели. Выполнены только детерминированные проверки и эвристическая нарезка.
+
+{% endif %}## 1. Паспорт запуска
+
+| Параметр | Значение |
+|---|---|
+| Документ | {{ p.document | cell }} |
+| Хэш документа | `{{ p.doc_hash }}` |
+| Дата проверки | {{ p.date }} |
+| Модель | `{{ p.model }}` |
+| Версия агента | `{{ p.agent_version }}` |
+| Критерии | ISO/IEC/IEEE 29148:2018 §5.2.5, §5.2.6; IEEE 830-1998 §4.3 |
+| Вызовов LLM / из кэша | {{ stats.calls }} / {{ stats.cache_hits }} |
+| Токены (вход / выход) | {{ stats.prompt_tokens }} / {{ stats.output_tokens }} |
+| Время LLM, с | {{ "%.1f" | format(stats.latency_s) }} |
+
+## 2. Таблица нарезки требований
+
+Всего выделено требований: **{{ reqs | length }}**.{% if not reqs %} _Требования не выделены (см. раздел «Не проверено»)._{% endif %}
+
+{% if reqs %}| ID отчёта | ID источника | Тип | Краткая формулировка | Место | Цитата (если в источнике нет ID) |
+|---|---|---|---|---|---|
+{% for r in reqs %}| {{ r.report_id }} | {{ r.source_id or "—" }} | {{ r.type }} | {{ r.wording | cell }} | {{ r.anchor }} | {% if not r.source_id %}«{{ r.quote | cell | trunc(160) }}»{% else %}—{% endif %} |
+{% endfor %}{% endif %}
+
+## 3. Проверка каждого требования
+
+{% if not req_findings %}Замечаний по отдельным требованиям нет{% if unchecked %} (часть проверок не выполнена — см. «Не проверено»){% endif %}.
+{% endif %}{% for r in reqs %}{% set fs = by_req.get(r.report_id, []) %}{% if fs %}
+### {{ r.report_id }}{% if r.source_id %} ({{ r.source_id }}){% endif %} — {{ r.wording }}
+
+> {{ r.quote | oneline }} — {{ r.anchor }}
+
+{% for f in fs %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}{% if f.rule %}, правило {{ f.rule }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+  - Цитата: «{{ f.quote | oneline }}»
+  - Почему дефект: {{ f.why }}
+{% if f.fix %}  - Что исправить: {{ f.fix }}
+{% endif %}{% if f.rewrite %}  - Предлагаемая формулировка: {{ f.rewrite }}
+{% endif %}{% endfor %}{% endif %}{% endfor %}
+{% if ok_reqs %}
+**Без замечаний:** {{ ok_reqs | join(", ") }}.
+{% endif %}
+
+## 4. Проверка набора требований
+
+{% if set_review is none %}_Проверка набора не выполнена (см. «Не проверено»)._
+{% else %}
+### 4.1 Замечания по набору
+
+{% if not set_findings %}Замечаний нет.
+{% endif %}{% for f in set_findings %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}{% if f.req_ids %}; {{ f.req_ids | join(", ") }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+  - Цитата: «{{ f.quote | oneline }}»
+  - Почему дефект: {{ f.why }}
+{% if f.fix %}  - Что исправить: {{ f.fix }}
+{% endif %}{% endfor %}
+### 4.2 Матрица прослеживаемости
+
+{% if set_review.traceability %}| Цель | Требования | Диаграмма | Данные | API | Приёмка | Примечание |
+|---|---|---|---|---|---|---|
+{% for t in set_review.traceability %}| {{ t.goal | cell }} | {{ t.requirements | join(", ") }} | {{ t.diagram | cell or "—" }} | {{ t.data | cell or "—" }} | {{ t.api | cell or "—" }} | {{ t.acceptance | cell or "—" }} | {{ t.orphan_note | cell or "" }} |
+{% endfor %}{% else %}_Матрица не построена._
+{% endif %}
+### 4.3 Покрытие критериев приёмки
+
+{% if set_review.ac_uncovered_rules %}Правила без приёмочного теста:
+{% for x in set_review.ac_uncovered_rules %}- {{ x }}
+{% endfor %}{% else %}_Правил без теста не выявлено либо анализ не дал результата._
+{% endif %}{% endif %}
+{% if lint_set %}
+### 4.4 Детерминированные проверки документа (линт)
+
+{% for f in lint_set %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}, {{ f.rule }})
+  - Цитата: «{{ f.quote | oneline }}»
+  - Почему дефект: {{ f.why }}
+  - Что исправить: {{ f.fix }}
+{% endfor %}{% endif %}
+
+## 5. Итоги
+
+| Показатель | Значение |
+|---|---|
+| Требований выделено | {{ reqs | length }} |
+| Нарушений всего | {{ findings | length }} |
+| 🔴 Критичных | {{ counts.critical }} |
+| 🟠 Существенных | {{ counts.major }} |
+| 🟡 Незначительных | {{ counts.minor }} |
+| Не прошли проверку цитаты (отброшены) | {{ dropped }} |
+
+**Легенда критичности:** 🔴 critical — требование непроверяемо, противоречиво или неполно настолько, что разработка/тестирование невозможны; 🟠 major — высокий риск ошибочной реализации; 🟡 minor — улучшение качества формулировки.
+
+### Критичные дефекты
+
+{% if critical_groups %}{% for title, items in critical_groups %}**{{ title }}** ({{ items | length }}):
+{% for f in items %}- {{ f.id }} ({{ f.location }}): «{{ f.quote | oneline | trunc(110) }}» — {{ f.why | trunc(160) }}
+{% endfor %}
+{% endfor %}{% else %}Критичных дефектов не выявлено.
+{% endif %}
+### Тепловая карта «требование × критерий»
+
+{% if heat_rows %}| Требование | {% for c in heat_cols %}{{ crit_short[c] }} | {% endfor %}
+|---|{% for c in heat_cols %}---|{% endfor %}
+{% for rid, cells in heat_rows %}| {{ rid }} | {% for c in heat_cols %}{{ cells.get(c, "") }} | {% endfor %}
+{% endfor %}
+{{ heat_legend }}{% else %}_Нет данных для тепловой карты._{% endif %}
+
+### Топ-5: что исправить в первую очередь
+
+{% if top5 %}{% for f in top5 %}{{ loop.index }}. **{{ f.id }}** ({{ f.location }}) «{{ f.quote | oneline | trunc(90) }}» → {{ (f.fix or f.why) | trunc(220) }}
+{% endfor %}{% else %}Нет замечаний.
+{% endif %}
+## 6. Вердикт
+
+**{{ verdict }}**
+
+{{ verdict_reason }}
+{% if questions or tests %}
+## 7. Приложения
+{% if questions %}
+### 7.1 Вопросы аналитику (по владельцам)
+
+{% for owner, qs in questions %}**{{ owner_ru[owner] }}**
+{% for q in qs %}- {{ q.question }}{% if q.anchor %} ({{ q.anchor }}){% endif %}
+{% endfor %}
+{% endfor %}{% endif %}{% if tests %}
+### 7.2 Предлагаемые тест-кейсы
+
+| Тип | Название | Шаги | Ожидаемый результат | Покрывает |
+|---|---|---|---|---|
+{% for t in tests %}| {{ t.kind }} | {{ t.title | cell }} | {{ t.steps | cell }} | {{ t.expected | cell }} | {{ t.covers | join(", ") }} |
+{% endfor %}{% endif %}{% endif %}
+{% if checklist %}
+### 7.3 Чек-лист «Ревью требований» (автозаполнение)
+
+| Пункт | Ответ | Обоснование |
+|---|---|---|
+{% for c in checklist %}| {{ c.item | cell }} | {{ c.answer }} | {{ c.justification | cell }}{% if c.quote %} — «{{ c.quote | cell | trunc(120) }}»{% endif %} |
+{% endfor %}{% endif %}
+{% if glossary or quantities or empty_sections %}
+### 7.4 Извлечённые сущности
+{% if glossary %}
+**Глоссарий:** {% for g in glossary %}{{ g.term }}{% if g.definition %} — {{ g.definition | cell }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+{% endif %}{% if quantities %}
+**Суммы, единицы, пороги, временные правила:**
+{% for q in quantities %}- {{ q.kind }}: «{{ q.quote | oneline | trunc(140) }}» {{ q.anchor }}
+{% endfor %}{% endif %}{% if empty_sections %}
+**Пустые разделы/заглушки:** {{ empty_sections | join("; ") }}
+{% endif %}{% endif %}
+
+### Не проверено
+
+{% if unchecked %}{% for u in unchecked %}- не проверено: {{ u }}
+{% endfor %}{% else %}Все этапы выполнены.
+{% endif %}

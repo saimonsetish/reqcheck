@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reqcheck"
+version = "0.1.0"
+description = "AI agent: static review of requirements documents (ТЗ) per ISO/IEC/IEEE 29148 and IEEE 830"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+reqcheck = "reqcheck.cli:app"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["reqcheck*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
