@@ -98,8 +98,9 @@ def section_label(title: str, parent: str) -> str:
     m = _NUM.match(title.strip())
     if m:
         return m.group(1)
-    t = re.sub(r"\s+", " ", title.strip())[:28].rstrip(" :.,;")
-    return f"{parent}/{t}" if parent else t
+    t = re.sub(r"\s+", " ", title.strip())
+    t = re.sub(r"^(?:Часть|Part)\s+\w+\.\s*", "", t)[:26].rstrip(" :.,;")
+    return t
 
 
 def build_document(name: str, text_lines: list[tuple[str, bool, int]], raw_hash: str, fmt: str,

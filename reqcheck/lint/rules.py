@@ -80,8 +80,12 @@ PLACEHOLDER = [
 
 def rule_placeholders(doc: Document) -> list[Finding]:
     out = []
+    unfilled_rows: list[Line] = []
     for ln in _body_lines(doc):
         t = ln.text
+        if re.search(r"\bДа\s*/\s*Нет\b", t) and t.strip().startswith("|"):
+            unfilled_rows.append(ln)  # aggregated below: one finding for the whole checklist
+            continue
         hit = None
         for pat in PLACEHOLDER:
             m = re.search(pat, t, re.I)
@@ -95,22 +99,42 @@ def rule_placeholders(doc: Document) -> list[Finding]:
                 f"или тестирования, отсутствует.",
                 "Заполнить раздел конкретным содержанием либо явно указать «не применимо» с обоснованием и владельца вопроса."))
             continue
-        # empty / dash-only table cells
         cells = [c.strip() for c in t.split("|")[1:-1]] if t.strip().startswith("|") else []
-        if cells and any(c in ("—", "-", "–", "") for c in cells[1:]) and len(cells) >= 2 \
-                and not all(c in ("—", "-", "–", "") for c in cells):
-            empties = [c for c in cells[1:] if c in ("—", "-", "–", "")]
-            if empties:
-                out.append(_mk(
-                    "L-PLACEHOLDER", ln, t.strip(" |")[:160], "complete", "minor",
-                    "В таблице есть пустая ячейка или прочерк: значение не задано.",
-                    "Заполнить значение или указать, что оно не требуется, с обоснованием."))
-    # header block: "Дата: —"
+        if len(cells) == 2 and cells[1] in ("—", "-", "–"):  # key/value row with an empty value
+            out.append(_mk("L-PLACEHOLDER", ln, t.strip(" |")[:160], "complete", "major",
+                           f"Поле «{cells[0].strip('* ')}» не заполнено (прочерк вместо значения).",
+                           "Заполнить значение или указать, что оно не требуется, с обоснованием."))
+        else:
+            m = re.search(r"\b[A-Za-z][\w ]{1,20}:\s*—(?=[\s.|]|$)", t)
+            if m:
+                out.append(_mk("L-PLACEHOLDER", ln, _snip(t, m.start(), m.end()), "complete", "major",
+                               "Значение не заполнено (прочерк).", "Заполнить значение или явно указать, что оно не применимо."))
+    if unfilled_rows:
+        first = unfilled_rows[0]
+        out.append(_mk(
+            "L-PLACEHOLDER", first, first.text.strip(" |")[:160], "complete", "major",
+            f"Чек-лист ревью не заполнен: в {len(unfilled_rows)} строках остался шаблонный выбор «Да / Нет» без отметок "
+            f"(последняя строка — {unfilled_rows[-1].anchor()}).",
+            "Проставить ответ и примечание по каждому пункту чек-листа; без этого нельзя подтвердить готовность требований."))
     for ln in _body_lines(doc):
         m = re.search(r"\b(Дата|Версия|Согласующи\w*|Утвердил\w*|Автор)\s*:\s*(—|-|–|\s*$)", ln.text, re.I)
         if m:
             out.append(_mk("L-PLACEHOLDER", ln, _snip(ln.text, m.start(), m.end()), "complete", "major",
                            f"Поле «{m.group(1)}» не заполнено.", "Заполнить метаданные документа."))
+    # approvers/signature table with only empty data rows
+    for i, ln in enumerate(doc.lines):
+        if re.search(r"Подпись|ФИО", ln.text) and ln.text.strip().startswith("|"):
+            rows = []
+            for nxt in doc.lines[i + 1:]:
+                if not nxt.text.strip().startswith("|"):
+                    break
+                if TABLE_SEP.match(nxt.text.strip()):
+                    continue
+                rows.append(nxt.text)
+            if rows and all(not c.strip() for r in rows for c in r.split("|")[1:-1]):
+                out.append(_mk("L-PLACEHOLDER", ln, ln.text.strip(" |")[:160], "complete", "major",
+                               "Таблица согласующих не содержит ни одной записи: ответственные не названы, согласование не зафиксировано.",
+                               "Указать подразделения, ФИО и подписи/дату согласования."))
     return out
 
 
@@ -299,6 +323,34 @@ def rule_http(doc: Document) -> list[Finding]:
     return out
 
 
+def rule_rest_contract(doc: Document) -> list[Finding]:
+    """Method/side-effect and Content-Type/body consistency in API description tables."""
+    out = []
+    by_section = doc.section_lines()
+    for ln in _body_lines(doc):
+        m = re.search(r"\|\s*\**(?:REST\s*type|HTTP\s*method|Метод)\**\s*\|\s*(GET|HEAD)\s*\|", ln.text, re.I)
+        if m and not HTTP_LINE.search(ln.text):
+            sec = by_section.get(ln.section, [])
+            wtxt = " ".join(l.text for l in sec if l.no != ln.no)
+            ww = WRITE_WORDS.search(wtxt) or re.search(r"save\w*|set\w*", wtxt, re.I)
+            if ww:
+                out.append(_mk(
+                    "L-HTTP-SIDEEFFECT", ln, _snip(ln.text, m.start(), m.end(), 25), "correct", "critical",
+                    f"Указан безопасный метод {m.group(1).upper()}, но в описании метода есть изменение состояния («{ww.group(0)}»). "
+                    f"GET не должен иметь побочных эффектов (кэширование, префетч, повторы).",
+                    "Использовать POST/PUT/PATCH для сохранения, GET — только для чтения; данные изменения передавать в теле запроса."))
+        m = re.search(r"Content-Type\**\s*:?\**\s*`?(application/json)`?", ln.text, re.I)
+        if m:
+            sec = by_section.get(ln.section, [])
+            nb = next((l for l in sec if re.search(r"тело\s+не\s+используется|body\s+(?:is\s+)?not\s+used|без\s+тела", l.text, re.I)), None)
+            if nb:
+                out.append(_mk(
+                    "L-CONTENT-TYPE", ln, _snip(ln.text, m.start(), m.end(), 15), "consistent", "minor",
+                    f"Заявлен Content-Type {m.group(1)}, но тело запроса не используется ({nb.anchor()}): заголовок бессмыслен и вводит в заблуждение.",
+                    "Убрать Content-Type для запроса без тела либо описать тело запроса."))
+    return out
+
+
 STATUS_KW = {
     200: r"\bok\b|успешн\w*|\bsuccess\w*", 201: r"\bcreated\b|создан\w*", 204: r"no\s+content|без\s+содержимого",
     400: r"bad\s+request|некорректн\w*|невалидн\w*|неверн\w*\s+(?:запрос|формат|сумм)", 401: r"unauthori[sz]ed|не\s+авторизован\w*|не\s+аутентифицирован\w*",
@@ -382,7 +434,7 @@ def rule_empty_sections(doc: Document) -> list[Finding]:
 
 
 ALL_RULES = [rule_weak_words, rule_placeholders, rule_nfr, rule_units, rule_andor, rule_singular,
-             rule_impl, rule_terms, rule_meta, rule_http, rule_status, rule_empty_sections]
+             rule_impl, rule_terms, rule_meta, rule_http, rule_rest_contract, rule_status, rule_empty_sections]
 
 
 def run_lint(doc: Document) -> list[Finding]:
