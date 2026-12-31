@@ -1,69 +1,137 @@
-# reqcheck — AI-агент статической проверки ТЗ
+# reqcheck
 
-Агент читает требования (ТЗ) в FinTech/банковском домене и **генерирует** отчёт на русском: нарезка на
-атомарные требования, проверка каждого требования и всего набора по ISO/IEC/IEEE 29148:2018 (§5.2.5, §5.2.6) и
-IEEE 830-1998 (§4.3), вердикт GO / GO WITH CONDITIONS / NO-GO. Каждый дефект привязан к месту источника
-(раздел + дословная цитата); цитаты проверяются по тексту документа, выдуманные замечания отбрасываются.
+[![tests](https://github.com/saimonsetish/reqcheck/actions/workflows/tests.yml/badge.svg)](https://github.com/saimonsetish/reqcheck/actions/workflows/tests.yml)
 
-## Архитектура
+[Русская версия](README.ru.md)
 
-Диаграмма (Mermaid): [`docs/architecture.md`](docs/architecture.md). Восемь явных этапов:
-`ingest → segment → lint → review требований → review набора → checklist → verify → render`.
+**An agent that reviews requirements documents and discards any finding whose quote is not in the document.**
 
-## Быстрый старт (5 шагов)
+Contradictions in a spec are cheapest to fix before anyone writes code. An LLM can look for them, but it can
+also cite text that was never there. reqcheck combines an LLM review with deterministic rules, then looks up
+every quote in the source. No match, no finding.
 
-1. Python 3.11+: `python -m venv .venv && source .venv/bin/activate` (Windows: `.venv\Scripts\activate`)
-2. `pip install -r requirements.txt`
-3. Бесплатный ключ: <https://aistudio.google.com/apikey> → `cp .env.example .env` и впишите ключ в `GEMINI_API_KEY=`
-4. Запуск: `python -m reqcheck docs/requirements.md sample_output/report.md`
-   (то же: `reqcheck <вход> <отчёт>` после `pip install -e .`, или `make run`)
-5. Результат: `sample_output/report.md` (основной), рядом `report.docx` и `report.json`.
+It targets Russian-language specs for banking and fintech features, and its reports are in Russian.
 
-Входные форматы: `.pdf`, `.md`, `.docx`, `.txt`. Если у PDF нет текстового слоя, агент автоматически
-отправляет его модели для транскрибации. Ключи не коммитятся (`.env` в `.gitignore`).
+## Example finding
 
-**Модель:** задаётся переменной `GEMINI_MODEL` (по умолчанию `gemini-2.5-flash`, free tier AI Studio).
-Модель, которой сделан `sample_output/report.md`, указана в паспорте запуска самого отчёта (раздел 1).
-Лимит запросов: `REQCHECK_RPM` (по умолчанию 8). Ответы кэшируются в `.cache/` по ключу (хэш промпта, модель, хэш документа).
+From [`docs/requirements.md`](docs/requirements.md), a made-up spec for a round-up savings feature with defects
+planted on purpose (translated):
 
-## Ключевые решения
+> 🔴 **Critical: consistency** · API request table, line 48
+>
+> **Quote:** "monthlyCap | integer | yes | Change limit, 500–50,000 ₸"
+>
+> **Why:** the range 500–50,000 differs from 500–30,000 in line 20, so development and testing would use
+> different limits.
+>
+> **Fix:** state the range in one place and refer to it from the other sections.
 
-- **Антигаллюцинации:** каждая цитата ищется в SourceMap (rapidfuzz, порог 90); не найдена — замечание удаляется; дубликаты сливаются; второй проход «критик» убирает ложные срабатывания и ищет пропущенное (его находки тоже проходят проверку цитат).
-- **Детерминированный линт** (код, без LLM): слабые слова, заглушки, НФТ без числа/перцентиля/точки измерения, смешение единиц, «и/или», неатомарность, детали реализации, дрейф терминов, метаданные, GET с побочным эффектом, несоответствие кодов ответов.
-- **Мало вызовов:** 1 сегментация + ⌈N/10⌉ ревью требований + 1 ревью набора + 1 критик (+1 чек-лист, если он есть в документе).
-- **Провайдер заменяем:** интерфейс `LLMClient` (`reqcheck/llm/`), строгая JSON-схема на каждом вызове, temperature=0, retry с экспоненциальной паузой и RPM-лимитер.
-- **Отказоустойчивость:** сбой этапа → раздел «не проверено», отчёт всё равно собирается.
-- **Нет зашитых находок:** промпты и код не содержат дефектов тестового документа; gold-набор живёт только в `eval/`.
+This one comes from plain code, not the LLM, so you can reproduce it without an API key.
 
-## Как критерии попадают в отчёт
+## Run it
 
-| Критерий | Источник | Где в отчёте |
-|---|---|---|
-| necessary, appropriate, unambiguous, complete, singular, feasible, verifiable, correct, conforming (29148 §5.2.5) | LLM + линт | разд. 3, тепловая карта |
-| consistent, traceable, ranked (IEEE 830 §4.3) | LLM + линт | разд. 3–4 |
-| complete, consistent, feasible, comprehensible, able to be validated (29148 §5.2.6) | LLM набора | разд. 4, матрица прослеживаемости |
+Python 3.11+.
 
-Разделы отчёта: 1 паспорт · 2 таблица нарезки · 3 проверка каждого требования · 4 проверка набора ·
-5 итоги (счётчики, критичные дефекты, тепловая карта, топ-5) · 6 вердикт · 7 приложения (вопросы по владельцам, тест-кейсы, чек-лист).
+```bash
+git clone https://github.com/saimonsetish/reqcheck.git
+cd reqcheck
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -e .
+```
 
-## Тесты и оценка качества
+**Without a key.** Deterministic checks only, no network calls:
 
-- `make test` — модульные тесты (линт, проверка цитат, схемы, ID, ingest md/docx/pdf, сквозной прогон с заглушкой LLM, кэш, деградация).
-- `make eval` — `python -m eval.run`: recall/precision по gold-набору (`eval/gold_sample.yaml`) на `docs/requirements.md`.
-- `python -m eval.mutants.run` — мутационный тест (внесение дефектов в чистое ТЗ), `python -m eval.stability` — стабильность двух прогонов.
-- `--provider mock` — offline-заглушка для разработки.
+```bash
+reqcheck docs/requirements.md out/report.md --provider mock
+```
 
-| Метрика | Цель | Результат |
-|---|---|---|
-| Recall на gold | ≥ 90% | _заполнить после прогона с реальной моделью_ |
-| Precision | ≥ 80% | _заполнить_ |
-| Время генерации | ≤ 5 мин | _заполнить_ |
-| Мутанты (линт-часть, mock) | — | 3/3 (проверено), LLM-мутанты — _заполнить_ |
-| Ложные срабатывания линта на чистом ТЗ | 0 | 0 (`eval/mutants/clean_spec.md`) |
+**Full review.** Get a key from [Google AI Studio](https://aistudio.google.com/apikey), copy `.env.example` to
+`.env`, set `GEMINI_API_KEY`, then:
 
-## Ограничения
+```bash
+reqcheck docs/requirements.md out/report.md
+```
 
-- Качество LLM-этапов зависит от модели и лимитов free tier; при 429 агент ждёт и повторяет, но очень большие документы могут превысить время цели.
-- Линт ориентирован на русский язык и типовые банковские термины; англоязычные ТЗ покрываются частично.
-- PDF со сложной вёрсткой/сканами: таблицы извлекаются эвристически, для сканов используется транскрибация моделью.
-- Вердикт вычисляется по формальным правилам (число критичных/существенных замечаний) и не заменяет решение аналитика.
+The full review sends the document text to the Gemini API. Do not use it on documents you may not share.
+
+Input: `.md`, `.txt`, `.docx`, `.pdf`. Output: `report.md`, plus `report.docx` and `report.json` next to it.
+
+Sample report for this spec, made without an LLM: [`sample_output/offline_report.md`](sample_output/offline_report.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    IN[/"MD · TXT · DOCX · PDF"/] --> ING["Ingest<br/>lines with anchors"]
+    ING --> SEG["Segment<br/>LLM"]
+    ING --> LINT["Lint and cross-checks<br/>code"]
+    SEG --> REQ["Review each requirement<br/>LLM"]
+    SEG --> SET["Review the whole set<br/>LLM"]
+    LINT --> VER["Verify quotes<br/>merge duplicates"]
+    REQ --> VER
+    SET --> VER
+    VER --> CR["Critic<br/>LLM"]
+    CR --> OUT["Report<br/>score and verdict"]
+```
+
+- **Code does what code can.** Rules catch vague wording, placeholders, unmeasurable non-functional requirements,
+  mixed units and REST mistakes such as a `GET` that saves data. Cross-checks compare facts between sections:
+  ranges, dates, parameter types and the arithmetic in acceptance criteria.
+- **The LLM does the reading.** It splits the document into atomic requirements and reviews them against criteria
+  from ISO/IEC/IEEE 29148:2018 and IEEE 830-1998. Responses must match a Pydantic schema.
+- **The verdict is computed, not generated.** `GO`, `GO WITH CONDITIONS` or `NO-GO` follows from fixed rules over
+  the findings and a 0–100 quality index. The formula is printed in the report.
+- **A failed stage does not lose the report.** If an LLM review fails, that part is marked "not checked" and the
+  rest is still rendered.
+
+Stage-by-stage diagram (in Russian): [`docs/architecture.md`](docs/architecture.md).
+
+## How invented quotes are rejected
+
+1. Ingest keeps every source line with its section and line number.
+2. Each finding must carry a quote. The quote and the source are normalized: case, `ё`/`е`, dashes, quotation marks
+   and digit grouping (`1 000` = `1000`).
+3. The quote is searched exactly, then with fuzzy matching ([RapidFuzz](https://github.com/rapidfuzz/RapidFuzz)).
+   Below a score of 90 out of 100 the finding is dropped, and the report shows how many were.
+4. For a match, the model's quote and location are replaced with the verbatim source text and its real position.
+5. A critic pass removes false positives and looks for missed defects. Its new findings go through the same check.
+
+Requirements extracted by the LLM are checked the same way. The code is in
+[`reqcheck/verify/__init__.py`](reqcheck/verify/__init__.py) and
+[`reqcheck/ingest/document.py`](reqcheck/ingest/document.py).
+
+This proves that the quoted text exists. It does not prove that the model's reasoning about it is right, so a
+person still has to read the findings.
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+The tests need no API key: LLM calls are replaced with a stub. They cover parsing, rules, cross-checks, quote
+matching, caching, failure handling and an end-to-end run. One test makes sure the known defects of the sample
+spec are not hard-coded in the prompts or rules.
+
+There are also evaluation scripts:
+
+| Command | What it does |
+|---|---|
+| `python -m eval.mutants.run` | Injects six defects into a clean spec and checks which are found |
+| `python -m eval.run` | Recall and approximate precision against a labelled defect list |
+| `python -m eval.stability` | Overlap of findings between two uncached runs |
+
+With `--provider mock`, the first script finds all three defects meant for the rules and reports nothing on the
+clean spec. The other three need an LLM. Quality with a real model has not been measured for the current version,
+so no recall or precision figures are given here.
+
+## Limitations
+
+- The rules are written for Russian text and common banking terms. English specs are only partly covered.
+- Cross-checks expect a typical layout, such as an acceptance-criteria table with condition, action and result.
+- Tables in complex PDFs are extracted heuristically. PDFs without a text layer are transcribed by the model, so
+  their quotes are checked against that transcription, not the original scan.
+- Gemini is the only real provider so far. Others can be added by implementing `LLMClient` in `reqcheck/llm/`.
+
+Settings such as model, rate limit and parallelism are described in [`.env.example`](.env.example).

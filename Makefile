@@ -13,3 +13,5 @@ demo:
 	$(PY) -m reqcheck sample_input/sample_spec.md sample_output/demo_report.md
 mock:
 	$(PY) -m reqcheck sample_input/sample_spec.md /tmp/mock_report.md --provider mock --no-cache
+fast:
+	$(PY) -m reqcheck $(IN) $(OUT) --fast
