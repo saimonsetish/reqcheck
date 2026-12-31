@@ -1,0 +1,18 @@
+# Gold defects for docs/requirements.md. USED ONLY AS EVAL FIXTURES —
+# never referenced from prompts/ or reqcheck/ (enforced by tests/test_no_gold_leak.py).
+# A finding matches an item if any regex hits its quote+why+fix text (case-insensitive).
+- {id: 1,  category: consistency,   patterns: ["30 000.*50 000", "50 000.*30 000"]}                # monthly cap differs in FR-2 and API
+- {id: 2,  category: consistency,   patterns: ["FR-6.*FR-7", "FR-7.*FR-6", "в любой момент.*достижени\\w+ цели", "достижени\\w+ цели.*в любой момент"]}
+- {id: 3,  category: consistency,   patterns: ["8 250", "8 210"]}                                  # 8 150 + 60 != 8 250
+- {id: 4,  category: consistency,   patterns: ["roundStep.*(string|integer)"]}
+- {id: 5,  category: consistency,   patterns: ["тиын"]}                                            # saved is in tiyn, the rest in tenge
+- {id: 6,  category: ambiguity,     patterns: ["и/или"]}
+- {id: 7,  category: ambiguity,     patterns: ["удобн"]}
+- {id: 8,  category: verifiability, patterns: ["быстро"]}
+- {id: 9,  category: verifiability, patterns: ["в течение 2 секунд"]}
+- {id: 10, category: verifiability, patterns: ["доступность сервиса"]}
+- {id: 11, category: api,           patterns: ["\\bGET\\b"]}                                       # GET that deletes
+- {id: 12, category: api,           patterns: ["\\b404\\b"]}                                       # 404 described as a permission error
+- {id: 13, category: completeness,  patterns: ["откат"]}
+- {id: 14, category: completeness,  patterns: ["(уже|ранее) (переведенн|переведённ|накопленн)\\w+ сдач", "возврат\\w* сдачи"]}                   # what happens to change already moved
+- {id: 15, category: completeness,  patterns: ["граничн", "\\b499\\b"]}

@@ -17,7 +17,7 @@ def scripted():
     def review(prompt):
         return ReqReviewBatch(reviews=[ReqReview(report_id="R-004", verdicts=[
             CriterionVerdict(criterion="consistent", verdict="violation", severity="critical",
-                             quote="не более одного push-уведомления в месяц", why="противоречит соседнему правилу",
+                             quote="не более одного напоминания о визите", why="противоречит соседнему правилу",
                              missing="приоритет правил", rewrite="Система должна … [уточнить]"),
             CriterionVerdict(criterion="verifiable", verdict="violation", severity="critical",
                              quote="Система должна шифровать данные AES-256", why="выдумано", missing="", rewrite=""),
@@ -28,7 +28,7 @@ def scripted():
             findings=[SetFinding(criterion="complete", severity="major", quote="Заполняются...", anchor="[§5 L38]",
                                  related_ids=[], why="нет тестов", fix="описать тесты")],
             questions=[Question(owner="qa", question="Какие граничные значения?", anchor="[§5 L38]")],
-            test_cases=[TC(title="Граница порога", kind="boundary", steps="N-1/N/N+1", expected="пуш на N")])
+            test_cases=[TC(title="Граница окна записи", kind="boundary", steps="N-1/N/N+1", expected="запись на N-й день")])
 
     def critic(prompt):
         return CriticResult(verdicts=[], missed=[SetFinding(criterion="complete", severity="critical",
@@ -46,9 +46,9 @@ def test_e2e_sections_and_verification(tmp_path):
     # hallucinated quotes (AES-256, "Нет такой цитаты") were dropped by verification
     assert "AES-256" not in md and "Нет такой цитаты" not in md
     # the real review finding survived and is cited with its verbatim quote
-    assert "не более одного push-уведомления в месяц" in md
+    assert "не более одного напоминания о визите" in md
     assert rep.verdict in {"NO-GO", "GO WITH CONDITIONS", "GO"}
-    assert "Граница порога" in md
+    assert "Граница окна записи" in md
 
 
 def test_graceful_degradation_marks_not_checked(tmp_path):

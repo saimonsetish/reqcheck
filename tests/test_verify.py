@@ -13,7 +13,7 @@ def test_hallucinated_quote_is_dropped_and_real_one_repaired():
     d = ingest(SAMPLE)
     kept, dropped = verify_quotes(d, [
         F("Система должна шифровать все данные алгоритмом AES-256"),            # not in the document
-        F("система  должна суммировать проведённые покупки", loc="[§9 L999]"),  # real, wrong location
+        F("система  должна закреплять выбранное окно", loc="[§9 L999]"),  # real, wrong location
     ])
     assert len(kept) == 1 and len(dropped) == 1
     assert kept[0].verified and kept[0].location == "[§2 L12]"
@@ -21,7 +21,7 @@ def test_hallucinated_quote_is_dropped_and_real_one_repaired():
 
 def test_fuzzy_threshold_tolerates_small_edits():
     d = ingest(SAMPLE)
-    kept, _ = verify_quotes(d, [F("Система должна суммировать проведенные покупки за календарный месяц")])
+    kept, _ = verify_quotes(d, [F("Система должна закрепить выбранное окно за посетителем после подтверждения")])
     assert kept
 
 

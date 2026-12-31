@@ -1,4 +1,4 @@
-import fitz
+import pymupdf as fitz
 import docx
 import pytest
 
@@ -16,7 +16,7 @@ def test_md_anchors_and_sections():
 
 def test_md_tables_preserved():
     d = ingest(SAMPLE)
-    assert any(l.text.startswith("| cardId |") for l in d.lines)
+    assert any(l.text.startswith("| branchId |") for l in d.lines)
 
 
 def test_txt(tmp_path):
