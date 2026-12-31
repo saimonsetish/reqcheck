@@ -1,0 +1,36 @@
+# Planted defects of the benchmark specs. A finding counts as a hit when it points at one of `lines`
+# and its quote, reason or fix matches `match`. `by: code` = expected from the rules, `by: llm` = needs reading.
+- doc: docs/requirements.md
+  defects:
+    - {id: cap-range, by: code, lines: [20, 48], match: "50 000"}
+    - {id: refund-sum, by: code, lines: [76], match: "8 210|8 250"}
+    - {id: step-type, by: code, lines: [47, 55], match: "roundStep"}
+    - {id: tiyn, by: code, lines: [56], match: "тиын"}
+    - {id: get-deletes, by: code, lines: [60, 62], match: "GET"}
+    - {id: status-404, by: code, lines: [68], match: "403|404"}
+    - {id: fast, by: code, lines: [34], match: "быстро"}
+    - {id: rollback, by: code, lines: [79, 81], match: "откат|пуст|заглушк"}
+    - {id: close-anytime, by: llm, lines: [24, 25], match: "FR-6.*FR-7|FR-7.*FR-6|в любой момент.*(достижени|FR-7)|достижени.*(в любой момент|FR-6)"}
+    - {id: cancelled-payment, by: llm, lines: [26], match: "уже|возврат|верн|списан|спис"}
+    - {id: close-without-goal, by: llm, lines: [25, 77], match: "цел"}
+    - {id: limit-overrun, by: llm, lines: [23], match: "частичн|превы|остат|последн"}
+- doc: eval/bench/phone_transfer.md
+  defects:
+    - {id: cancel, by: llm, lines: [14, 15], match: "отмен"}
+    - {id: fee, by: llm, lines: [18, 30, 32], match: "комисси"}
+    - {id: otp, by: llm, lines: [19, 20], match: "подтвержд|код"}
+    - {id: over-limit, by: llm, lines: [16, 39, 40, 41, 42], match: "200 001"}
+    - {id: card-number, by: llm, lines: [26], match: "маск|шифр|открыт|безопасн"}
+    - {id: repeat-sum, by: llm, lines: [21], match: "сумм"}
+    - {id: invite, by: llm, lines: [17], match: "деньг|средств|срок|статус|после|дальше|перевод"}
+- doc: eval/bench/instalments.md
+  defects:
+    - {id: age, by: llm, lines: [19, 36], match: "18|21"}
+    - {id: term, by: llm, lines: [18, 37], match: "24"}
+    - {id: manual-review, by: llm, lines: [20, 21, 30], match: "сотрудник|вручную|автоматич"}
+    - {id: first-payment, by: llm, lines: [22, 23], match: "перв"}
+    - {id: schedule-sum, by: llm, lines: [44], match: "20 000|25 000|150 000"}
+    - {id: penalty, by: llm, lines: [24], match: "размер|ставк|процент|порядок|формул"}
+    - {id: goods-return, by: llm, lines: [26], match: "возврат|уплач|выплач"}
+- doc: eval/mutants/clean_spec.md
+  defects: []
