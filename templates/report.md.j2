@@ -33,10 +33,11 @@
 
 > {{ r.quote | oneline }} — {{ r.anchor }}
 
-{% for f in fs %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.rule %}, правило {{ f.rule }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+{% for f in fs %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.rule %}, правило {{ f.rule }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }}{{ f | trail }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
-{% if f.fix %}  - Что исправить: {{ f.fix }}
+{% if f.objection %}  - Возражение второй модели: {{ f.objection }}
+{% endif %}{% if f.fix %}  - Что исправить: {{ f.fix }}
 {% endif %}{% if f.rewrite %}  - Предлагаемая формулировка: {{ f.rewrite }}
 {% endif %}{% endfor %}{% endif %}{% endfor %}
 {% if ok_reqs %}
@@ -50,10 +51,11 @@
 ### 4.1 Замечания по набору
 
 {% if not set_findings %}Замечаний нет.
-{% endif %}{% for f in set_findings %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.req_ids %}; {{ f.req_ids | join(", ") }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+{% endif %}{% for f in set_findings %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.req_ids %}; {{ f.req_ids | join(", ") }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }}{{ f | trail }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
-{% if f.fix %}  - Что исправить: {{ f.fix }}
+{% if f.objection %}  - Возражение второй модели: {{ f.objection }}
+{% endif %}{% if f.fix %}  - Что исправить: {{ f.fix }}
 {% endif %}{% endfor %}
 ### 4.2 Матрица прослеживаемости
 
@@ -71,10 +73,11 @@
 {% if lint_set %}
 ### 4.4 Детерминированные проверки документа (линт)
 
-{% for f in lint_set %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}, {{ f.rule }})
+{% for f in lint_set %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}, {{ f.rule }}{{ f | trail }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
-  - Что исправить: {{ f.fix }}
+{% if f.objection %}  - Возражение второй модели: {{ f.objection }}
+{% endif %}  - Что исправить: {{ f.fix }}
 {% endfor %}{% endif %}
 
 ## 5. Итоги
@@ -88,7 +91,8 @@
 | 🟠 Существенных | {{ counts.major }} |
 | 🟡 Незначительных | {{ counts.minor }} |
 | Не прошли проверку цитаты (отброшены) | {{ dropped }} |
-
+{% if disputed %}| Спорных (не влияют на индекс и вердикт) | {{ disputed }} |
+{% endif %}
 {% if score.by_type %}**Индекс по типам дефектов** (100 — дефектов этого типа нет): {% for k, v in score.by_type.items() %}{{ k }} {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}.
 
 {% endif %}_Формула индекса: {{ score.formula }}. Штраф P = {{ score.penalty }}._

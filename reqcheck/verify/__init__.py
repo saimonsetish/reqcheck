@@ -62,6 +62,7 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
         cur.fix = cur.fix or f.fix
         cur.rewrite = cur.rewrite or f.rewrite
         cur.req_ids = sorted(set(cur.req_ids) | set(f.req_ids))
+        cur.found_by = sorted(set(cur.found_by) | set(f.found_by))
         cur.confidence = min(0.95, max(cur.confidence, f.confidence) + 0.1)  # corroborated by 2 sources
         if f.origin != cur.origin and "lint" in (f.origin, cur.origin):
             cur.rule = cur.rule or f.rule

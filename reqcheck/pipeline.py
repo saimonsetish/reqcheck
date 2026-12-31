@@ -14,13 +14,14 @@ from reqcheck.ingest import ingest, transcribe_pdf_with_llm
 from reqcheck.checks import attach_fact_status, check_glossary, extract_facts, facts_sheet, split_glossary
 from reqcheck.lint import run_lint
 from reqcheck.lint.rules import find_empty_sections
-from reqcheck.llm import CachedClient, LLMClient, make_client
+from reqcheck.llm import CachedClient, LLMClient, make_client, make_second_client
 from reqcheck.render import compute_verdict, markdown_to_docx, render_markdown
 from reqcheck.render.score import quality_score
 from reqcheck.review import fill_checklist, review_requirements, review_set, set_findings, suspicious
-from reqcheck.schemas import EmptySection, Finding, Passport, Report, Requirement, SegmentationResult
+from reqcheck.schemas import (EmptySection, Finding, Passport, Report, Requirement, RunStats, SegmentationResult)
 from reqcheck.segment import segment
 from reqcheck.verify import assign_finding_ids, critic_pass, dedupe, verify_checklist, verify_quotes, verify_requirements
+from reqcheck.verify.cross import cross_check
 
 WORKERS = int(os.getenv("REQCHECK_WORKERS", "3"))  # parallel LLM stages; the shared RateLimiter still caps RPM
 
@@ -48,7 +49,8 @@ def attach_req_ids(findings: list[Finding], reqs: list[Requirement]) -> None:
 def run(input_path: str | Path, report_path: str | Path, settings: Optional[Settings] = None,
         provider: Optional[str] = None, use_critic: bool = True, use_cache: bool = True,
         write_docx: bool = True, write_json: bool = True, llm: Optional[LLMClient] = None,
-        log: Callable[[str], None] = lambda s: None, fast: bool = False) -> Report:
+        log: Callable[[str], None] = lambda s: None, fast: bool = False,
+        second_llm: Optional[LLMClient] = None, use_second: bool = True) -> Report:
     settings = settings or Settings.load()
     unchecked: list[str] = []
     fail = unchecked.append
@@ -58,6 +60,11 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
     doc = ingest(input_path)
     base = llm or make_client(settings, provider)
     client: LLMClient = CachedClient(base, settings.cache_dir, doc.raw_hash) if use_cache else base
+    if second_llm is None and use_second and llm is None and base.model != "mock-offline":
+        second_llm = make_second_client(settings)
+    second = CachedClient(second_llm, settings.cache_dir, doc.raw_hash) if second_llm and use_cache else second_llm
+    name1 = client.model
+    name2 = "" if second is None else second.model if second.model != name1 else f"{second.model} (2)"
     if doc.source_format == "pdf" and doc.poor_text and base.model != "mock-offline":
         log("   PDF: слабое извлечение текста → транскрибация через модель")
         native = transcribe_pdf_with_llm(input_path, client)
@@ -83,6 +90,8 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
     # 3. LINT + entity checks (deterministic)
     log("3/8 lint + проверки сущностей…")
     lint_findings = run_lint(doc) + check_glossary(doc, glossary)
+    for f in lint_findings:
+        f.found_by = ["код"]
     attach_req_ids(lint_findings, reqs)
     facts = extract_facts(doc)
     sheet = facts_sheet(facts)
@@ -98,6 +107,9 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
     with ThreadPoolExecutor(max_workers=max(1, WORKERS)) as pool:
         fut_req = pool.submit(review_requirements, doc, to_review, client, fail, sheet) if to_review else None
         fut_set = pool.submit(review_set, doc, reqs, client)
+        # the second reviewer gets the same material and never sees the first one's findings
+        fut_req2 = pool.submit(review_requirements, doc, to_review, second, fail, sheet) if second and to_review else None
+        fut_set2 = pool.submit(review_set, doc, reqs, second) if second else None
         fut_chk = pool.submit(fill_checklist, doc, client) if CHECKLIST_HINT.search(doc.plain_text()) else None
         if fut_req is not None:
             llm_findings += fut_req.result()
@@ -108,6 +120,19 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
             llm_findings += set_findings(sr)
         except Exception as e:
             fail(f"Проверка набора требований: {type(e).__name__}: {str(e)[:500]}")
+        for f in llm_findings:
+            f.found_by = [name1]
+        findings2: list[Finding] = []
+        if fut_req2 is not None:
+            findings2 += fut_req2.result()
+        if fut_set2 is not None:
+            try:
+                findings2 += set_findings(fut_set2.result())
+            except Exception as e:
+                fail(f"Проверка набора требований ({name2}): {type(e).__name__}: {str(e)[:500]}")
+        for f in findings2:
+            f.found_by = [name2]
+        llm_findings += findings2
         if fut_chk is not None:
             try:
                 checklist = fut_chk.result().rows
@@ -120,7 +145,9 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
     merged = lint_findings + llm_findings
     kept, dropped = verify_quotes(doc, merged)
     kept = assign_finding_ids(dedupe(kept))
-    if use_critic:
+    if second is not None:  # the other model replaces the critic: nobody reviews its own findings
+        kept = assign_finding_ids(cross_check(doc, kept, {name1: client, name2: second}, fail))
+    elif use_critic:
         kept = critic_pass(doc, kept, client, fail)
         kept = assign_finding_ids(dedupe(kept))
     attach_req_ids(kept, reqs)
@@ -133,15 +160,19 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
                             finding_id=by_loc.get(("L-EMPTY-SECTION", ln.anchor()), ""))
                for ln, sev, reason, fix, _ in find_empty_sections(doc)]
     quantities = [q for q in seg.quantities if doc.locate(q.quote)[0] >= 90]  # LLM entities: verified too
+    stats = client.stats
+    if second is not None:
+        stats = RunStats(**{k: getattr(client.stats, k) + getattr(second.stats, k) for k in RunStats.model_fields})
     report = Report(
-        passport=Passport(document=doc.name, date=dt.date.today().isoformat(), model=client.model,
+        passport=Passport(document=doc.name, date=dt.date.today().isoformat(),
+                          model=f"{name1} + {name2}" if second else name1,
                           agent_version=agent_version(), doc_hash=doc.raw_hash),
         requirements=reqs, glossary=glossary, identifiers=[g.term for g in identifiers], quantities=quantities,
         empty_sections=empties, facts=facts,
-        findings=kept, set_review=sr, checklist=checklist, unchecked=unchecked, stats=client.stats,
+        findings=kept, set_review=sr, checklist=checklist, unchecked=unchecked, stats=stats,
         unverified_requirements=unverified, llm_skipped=[r.report_id for r in skipped],
     )
-    report.score = quality_score(kept, len(reqs))  # before the verdict: the verdict uses it
+    report.score = quality_score([f for f in kept if f.review != "disputed"], len(reqs))  # before the verdict: the verdict uses it
     report.verdict, report.verdict_reason = compute_verdict(report)
     md = render_markdown(report, mock=(client.model == "mock-offline"), dropped=len(dropped))
     out = Path(report_path)

@@ -178,6 +178,9 @@ class Finding(BaseModel):
     confidence: float = 0.7
     verified: bool = False
     match_score: float = 0.0
+    found_by: list[str] = []             # "код" and/or model names
+    review: Literal["", "confirmed", "disputed", "single"] = ""   # cross-check outcome; empty without a second model
+    objection: str = ""                  # why the other model disagrees, with its quote
 
     @property
     def category(self) -> str:
@@ -189,7 +192,8 @@ class Finding(BaseModel):
         return {"id": self.id, "type": self.category, "severity": self.severity, "quote": self.quote,
                 "location": self.location, "reason": self.why, "fix": self.fix or self.rewrite,
                 "criterion": self.criterion, "rule": self.rule or self.origin, "req_ids": self.req_ids,
-                "confidence": round(self.confidence, 2)}
+                "confidence": round(self.confidence, 2),
+                "found_by": self.found_by, "review": self.review, "objection": self.objection}
 
 
 CATEGORY = {
@@ -212,6 +216,18 @@ class CriticVerdict(BaseModel):
 class CriticResult(BaseModel):
     verdicts: list[CriticVerdict]
     missed: list[SetFinding] = []
+
+
+class CrossVerdict(BaseModel):
+    finding_id: str
+    verdict: Literal["confirmed", "refuted", "unsure"]
+    counter_quote: str = Field(default="", description="VERBATIM quote that refutes the finding; required for refuted")
+    reason: str = ""
+    duplicate_of: str = ""
+
+
+class CrossResult(BaseModel):
+    verdicts: list[CrossVerdict]
 
 
 # ---------- run / report ----------

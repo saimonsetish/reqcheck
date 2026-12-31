@@ -21,6 +21,7 @@ def main(
     no_cache: bool = typer.Option(False, "--no-cache", help="Не использовать дисковый кэш"),
     no_docx: bool = typer.Option(False, "--no-docx", help="Не создавать DOCX-копию"),
     fast: bool = typer.Option(False, "--fast", help="В LLM отправлять только подозрительные требования (линт-флаги, числа, условия)"),
+    no_second: bool = typer.Option(False, "--no-second", help="Не использовать вторую модель, даже если она настроена"),
     quiet: bool = typer.Option(False, "--quiet", "-q"),
 ) -> None:
     settings = Settings.load()
@@ -29,7 +30,7 @@ def main(
     log = (lambda s: None) if quiet else (lambda s: typer.echo(s, err=True))
     try:
         report = run(input_path, report_path, settings=settings, provider=provider, use_critic=not no_critic,
-                     use_cache=not no_cache, write_docx=not no_docx, log=log, fast=fast)
+                     use_cache=not no_cache, write_docx=not no_docx, log=log, fast=fast, use_second=not no_second)
     except RuntimeError as e:  # e.g. missing API key
         typer.secho(str(e), fg=typer.colors.RED, err=True)
         raise typer.Exit(2)

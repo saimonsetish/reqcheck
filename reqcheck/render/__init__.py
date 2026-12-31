@@ -35,8 +35,9 @@ CRITICAL_GROUPS = [
 
 
 def compute_verdict(report: Report) -> tuple[str, str]:
-    crit = [f for f in report.findings if f.severity == "critical"]
-    major = [f for f in report.findings if f.severity == "major"]
+    agreed = [f for f in report.findings if f.review != "disputed"]  # a disputed finding is shown but does not decide
+    crit = [f for f in agreed if f.severity == "critical"]
+    major = [f for f in agreed if f.severity == "major"]
     contr = [f for f in crit if f.criterion == "consistent"]
     if not report.requirements:
         return "NO-GO", "Требования не были выделены из документа; оценить готовность к разработке невозможно. Повторите запуск (см. «Не проверено»)."
@@ -62,6 +63,14 @@ def _oneline(s) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
+def _trail(f: Finding) -> str:
+    """Who found it and what the other model said. Empty in single-model runs."""
+    if not f.review:
+        return ""
+    note = {"confirmed": "подтверждено", "disputed": "спорно", "single": "вторая модель не подтвердила"}[f.review]
+    return f"; нашли: {', '.join(f.found_by)}; {note}"
+
+
 def _trunc(s, n: int) -> str:
     s = str(s or "")
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
@@ -70,7 +79,7 @@ def _trunc(s, n: int) -> str:
 def render_markdown(report: Report, mock: bool = False, dropped: int = 0) -> str:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), trim_blocks=False, lstrip_blocks=False,
                       keep_trailing_newline=True)
-    env.filters.update(cell=_cell, oneline=_oneline, trunc=_trunc)
+    env.filters.update(cell=_cell, oneline=_oneline, trunc=_trunc, trail=_trail)
     tpl = env.get_template("report.md.j2")
 
     findings = report.findings
@@ -85,8 +94,8 @@ def render_markdown(report: Report, mock: bool = False, dropped: int = 0) -> str
     lint_set = [f for f in findings if id(f) not in ids_in_req and f.origin == "lint"]
     ok_reqs = [r.report_id for r in report.requirements if r.report_id not in by_req]
 
-    counts = {s: sum(1 for f in findings if f.severity == s) for s in ("critical", "major", "minor")}
-    crit = sorted([f for f in findings if f.severity == "critical"], key=lambda f: -f.confidence)
+    counts = {s: sum(1 for f in findings if f.severity == s and f.review != "disputed") for s in ("critical", "major", "minor")}
+    crit = sorted([f for f in findings if f.severity == "critical" and f.review != "disputed"], key=lambda f: -f.confidence)
     used: set[int] = set()
     critical_groups = []
     for title, crits in CRITICAL_GROUPS:
@@ -103,7 +112,7 @@ def render_markdown(report: Report, mock: bool = False, dropped: int = 0) -> str
                 if cur is None or SEV_RANK[f.severity] < SEV_RANK[next(k for k, v in SEV_ICON.items() if v == cur)]:
                     heat[rid][f.criterion] = SEV_ICON[f.severity]
     heat_rows = sorted(heat.items())
-    top5 = sorted(findings, key=lambda f: (SEV_RANK[f.severity], -f.confidence))[:5]
+    top5 = sorted([f for f in findings if f.review != "disputed"], key=lambda f: (SEV_RANK[f.severity], -f.confidence))[:5]
 
     qs: dict[str, list] = defaultdict(list)
     tests = []
@@ -115,7 +124,7 @@ def render_markdown(report: Report, mock: bool = False, dropped: int = 0) -> str
     return tpl.render(
         p=report.passport, stats=report.stats, reqs=report.requirements, findings=findings,
         by_req=by_req, req_findings=req_findings, set_findings=set_findings, lint_set=lint_set, ok_reqs=ok_reqs,
-        set_review=report.set_review, counts=counts, dropped=dropped, critical_groups=critical_groups,
+        set_review=report.set_review, counts=counts, dropped=dropped, disputed=sum(1 for f in findings if f.review == "disputed"), critical_groups=critical_groups,
         heat_rows=heat_rows, heat_cols=REQ_CRITERIA, crit_short=CRIT_SHORT, crit_ru=CRIT_RU, sev_icon=SEV_ICON,
         sev_ru=SEV_RU, owner_ru=OWNER_RU, heat_legend="🔴 критично · 🟠 существенно · 🟡 незначительно",
         top5=top5, verdict=report.verdict, verdict_reason=report.verdict_reason,
