@@ -20,7 +20,7 @@ from reqcheck.render.score import quality_score
 from reqcheck.review import fill_checklist, review_requirements, review_set, set_findings, suspicious
 from reqcheck.schemas import EmptySection, Finding, Passport, Report, Requirement, SegmentationResult
 from reqcheck.segment import segment
-from reqcheck.verify import assign_finding_ids, critic_pass, dedupe, verify_quotes, verify_requirements
+from reqcheck.verify import assign_finding_ids, critic_pass, dedupe, verify_checklist, verify_quotes, verify_requirements
 
 WORKERS = int(os.getenv("REQCHECK_WORKERS", "3"))  # parallel LLM stages; the shared RateLimiter still caps RPM
 
@@ -116,6 +116,7 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
 
     # 7. VERIFY
     log("7/8 verify (quotes → dedupe → critic)…")
+    verify_checklist(doc, checklist)
     merged = lint_findings + llm_findings
     kept, dropped = verify_quotes(doc, merged)
     kept = assign_finding_ids(dedupe(kept))

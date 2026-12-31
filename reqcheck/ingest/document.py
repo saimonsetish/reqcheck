@@ -16,6 +16,12 @@ from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz
 
+from reqcheck.ingest.fidelity import NEGATIONS, same_meaning, words
+
+THRESHOLD = 90.0   # minimum similarity for a quote to count as found
+MISQUOTE = 80.0    # cap for a similar text that says something else
+LONG_QUOTE = 40
+
 _DIGIT_GROUP = re.compile(r"(?<=\d)[    '](?=\d{3}(?!\d))")
 _WORD = re.compile(r"[a-zа-я0-9]+")
 _NUM_TAIL = re.compile(r"(?:[ \u00a0\u202f]\d{3})+(?:\s?(?:₸|%|тенге|KZT))?")
@@ -161,33 +167,77 @@ class Document:
             order.insert(0, hk)
         return order
 
-    def locate(self, quote: str, hint_line: int = -1) -> tuple[float, str, str]:
-        """Fuzzy-locate a quote. Returns (score 0-100, anchor label, VERBATIM matched source text)."""
-        q = norm(quote)
-        if not q or not self._flat:
-            return 0.0, "", ""
+    def _exact(self, q: str, hint_line: int, strict: bool) -> tuple[int, int] | None:
+        """Best exact occurrence as (first, last) line positions: whole words, on the hinted line if possible."""
+        hits: list[tuple[int, int]] = []
         i = self._flat.find(q)
-        if i >= 0:
-            k0, k1 = self._k_at(i), self._k_at(i + len(q) - 1)
-            return 100.0, self.lines[self._idx[k0]].anchor(), self._verbatim(k0, k1, quote)
+        while i >= 0:
+            j = i + len(q)
+            before, after = self._flat[i - 1:i], self._flat[j:j + 1]
+            whole = not (q[0].isalnum() and before.isalnum()) and not (q[-1].isalnum() and after.isalnum())
+            if whole or len(q) >= LONG_QUOTE:  # a long quote may be cut mid-word by a length limit
+                previous = self._flat[max(0, i - 12):i].split()
+                if not (strict and previous and previous[-1] in NEGATIONS):
+                    hits.append((self._k_at(i), self._k_at(j - 1)))
+            i = self._flat.find(q, i + 1)
+        if not hits:
+            return None
+        hk = self._k_by_no.get(hint_line, -1)
+        at_hint = next((h for h in hits if h[0] <= hk <= h[1]), None)
+        if at_hint is None and strict and len(hits) > 1 and len(words(q)) < 2:
+            return None  # one common word that is not where the model says it is: proves nothing
+        return at_hint or hits[0]
+
+    def locate(self, quote: str, hint_line: int = -1, strict: bool = False) -> tuple[float, str, str]:
+        """Locate a quote. Returns (score 0-100, anchor label, VERBATIM matched source text).
+
+        A fuzzy match whose numbers, negations or limits differ from the source is capped at MISQUOTE (see fidelity.py).
+        `strict` (for model output) also rejects a quote that starts right after a negation it leaves out, and a
+        single common word quoted from the wrong line."""
+        q = norm(quote)
+        if not words(q) or not self._flat:
+            return 0.0, "", ""
+        exact = self._exact(q, hint_line, strict)
+        if exact:
+            return 100.0, self.lines[self._idx[exact[0]]].anchor(), self._verbatim(*exact, quote)
+        if q in self._flat:  # the text is there, but only inside other words or with its meaning cut off
+            return MISQUOTE, "", ""
         if len(q) > len(self._flat):
             return 0.0, "", ""
-        best = (0.0, -1, -1)
+        best = (False, 0.0, -1, -1)
         span = max(1, q.count(" ") // 12 + 1)  # long quotes may cross a line break
+
+        def consider(al, text: str, base: int) -> None:
+            nonlocal best
+            if not al:
+                return
+            a, b = al.dest_start, al.dest_end
+            while a > 0 and text[a - 1] != " ":
+                a -= 1
+            while b < len(text) and text[b] != " ":
+                b += 1
+            if strict and text[:a].split()[-1:] and text[:a].split()[-1] in NEGATIONS:
+                a = text.rfind(" ", 0, a - 1) + 1  # let the comparison see the negation
+                ok = words(q)[0] in NEGATIONS and same_meaning(q, text[a:b])
+            else:
+                ok = same_meaning(q, text[a:b])
+            cand = (ok, al.score, self._k_at(base + al.dest_start), self._k_at(base + max(al.dest_end - 1, 0)))
+            if cand[:2] > best[:2] and (al.score >= THRESHOLD or al.score > best[1]):
+                best = cand
+
         for k in self._candidates(q, hint_line):
             k0, k1 = max(0, k - span), min(len(self._starts) - 1, k + span)
+            # the line alone first: a near-identical neighbour must not hide the right one
+            consider(fuzz.partial_ratio_alignment(q, self._normed[k]), self._normed[k], self._starts[k])
             window = " ".join(self._normed[k0:k1 + 1])
-            al = fuzz.partial_ratio_alignment(q, window)
-            if al and al.score > best[0]:
-                base = self._starts[k0]
-                best = (al.score, self._k_at(base + al.dest_start), self._k_at(base + max(al.dest_end - 1, 0)))
-        if best[0] < 90:  # fallback: full scan (rare; costs O(len(doc)))
-            al = fuzz.partial_ratio_alignment(q, self._flat)
-            if al and al.score > best[0]:
-                best = (al.score, self._k_at(al.dest_start), self._k_at(max(al.dest_end - 1, 0)))
-        score, k0, k1 = best
+            consider(fuzz.partial_ratio_alignment(q, window), window, self._starts[k0])
+        if not (best[0] and best[1] >= THRESHOLD):  # fallback: full scan (rare; costs O(len(doc)))
+            consider(fuzz.partial_ratio_alignment(q, self._flat), self._flat, 0)
+        ok, score, k0, k1 = best
         if k0 < 0:
             return 0.0, "", ""
+        if not ok:
+            score = min(score, MISQUOTE)
         return float(score), self.lines[self._idx[k0]].anchor(), self._verbatim(k0, k1, quote)
 
 

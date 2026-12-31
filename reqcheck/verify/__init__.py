@@ -6,12 +6,11 @@ import re
 from typing import Callable
 
 from reqcheck import prompts
-from reqcheck.ingest.document import Document
+from reqcheck.ingest.document import THRESHOLD, Document
 from rapidfuzz import fuzz
 
-from reqcheck.schemas import CriticResult, Finding, Requirement, SetFinding
+from reqcheck.schemas import ChecklistRow, CriticResult, Finding, Requirement, SetFinding
 
-THRESHOLD = 90.0
 SEV_RANK = {"critical": 0, "major": 1, "minor": 2}
 
 
@@ -19,7 +18,7 @@ def verify_quotes(doc: Document, findings: list[Finding]) -> tuple[list[Finding]
     """Fuzzy-match each quote against the SourceMap. Repair the location, drop what can't be found."""
     kept, dropped = [], []
     for f in findings:
-        score, anchor, matched = doc.locate(f.quote, hint_line=_line_no(f.location))
+        score, anchor, matched = doc.locate(f.quote, hint_line=_line_no(f.location), strict=f.origin != "lint")
         f.match_score = round(score, 1)
         if score >= THRESHOLD:
             f.verified = True
@@ -81,7 +80,7 @@ def verify_requirements(doc: Document, reqs: list[Requirement]) -> list[str]:
     """Segmentation quotes were never checked before. Repair anchors from the SourceMap; return IDs that failed."""
     bad = []
     for r in reqs:
-        score, anchor, matched = doc.locate(r.quote, hint_line=_line_no(r.anchor))
+        score, anchor, matched = doc.locate(r.quote, hint_line=_line_no(r.anchor), strict=True)
         if score >= THRESHOLD:
             r.anchor = anchor or r.anchor
             if matched:
@@ -89,6 +88,19 @@ def verify_requirements(doc: Document, reqs: list[Requirement]) -> list[str]:
         else:
             bad.append(r.report_id)
     return bad
+
+
+def verify_checklist(doc: Document, rows: list[ChecklistRow]) -> None:
+    """A checklist answer may stay without a quote, but not with a wrong one."""
+    for r in rows:
+        if not r.quote:
+            continue
+        score, _, matched = doc.locate(r.quote, strict=True)
+        if score >= THRESHOLD:
+            r.quote = matched or r.quote
+        else:
+            r.quote = ""
+            r.justification += " (цитата модели не найдена в документе и удалена)"
 
 
 def assign_finding_ids(findings: list[Finding]) -> list[Finding]:
