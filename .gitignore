@@ -8,3 +8,4 @@ __pycache__/
 eval/out/
 out/
 *.tmp
+demo/site/

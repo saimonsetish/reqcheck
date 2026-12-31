@@ -1,0 +1,52 @@
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#f2f4f5);--soft:light-dark(#56616b,#a9b4bd);--line:light-dark(#d5dadd,#333c44);--mark:#ffd84a;--on-mark:#101418;--bad:light-dark(#b3141d,#ff8a86);--ok:light-dark(#0b6b3a,#6fd79c)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,3.5vw,48px) max(5vw,16px)}
+.band>*{max-width:1240px;margin-inline:auto}
+header{background:var(--mark);color:var(--on-mark)}
+h1{font-size:clamp(30px,4.4vw,50px);line-height:1.06;font-weight:700;margin-block:0 14px;text-wrap:balance}
+h2{font-size:22px;line-height:1.2;margin:0}
+header p,.quote>p{margin-block:0}
+header p{padding-inline-end:max(0px,100% - 70ch)}
+a{color:inherit}
+.work{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(20px,3vw,44px);max-width:calc(1240px + 10vw);margin-inline:auto}
+.work>*{margin:0}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:44px}
+.bar h2{margin-inline-end:auto}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 16px;border:1px solid var(--ink);border-radius:6px;background:none;color:inherit;cursor:pointer}
+button.main{background:var(--ink);color:var(--bg)}
+button:disabled{opacity:.55;cursor:progress}
+:focus-visible{outline:3px solid light-dark(#1c5fd4,#8db8ff);outline-offset:2px}
+.note{color:var(--soft);margin:6px 0 12px;font-size:15px}
+.note.error{color:var(--bad)}
+.doc,.found,textarea{height:min(68vh,680px);overflow:auto;border-top:2px solid var(--ink);margin:0}
+.doc{list-style:none;padding:8px 0;font-size:15px}
+.doc li{display:grid;grid-template-columns:44px minmax(0,1fr);padding:2px 6px 2px 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.doc li::before{content:attr(value);color:var(--soft);font-size:13px;padding-inline-end:10px;text-align:end;font-variant-numeric:tabular-nums}
+.doc .h{font-weight:700}
+.doc .has{cursor:pointer;text-decoration:underline dotted var(--bad) 2px;text-underline-offset:4px}
+.doc .on{background:var(--mark);color:var(--on-mark)}
+.doc .on::before{color:inherit}
+textarea{display:block;width:100%;padding:12px;font:inherit;color:inherit;background:none;border:1px solid var(--line);border-top:2px solid var(--ink);resize:vertical}
+.found{list-style:none;padding:0}
+.found li{border-bottom:1px solid var(--line)}
+.found button{display:block;width:100%;text-align:start;border:0;border-radius:0;padding:12px 10px;font-weight:400}
+.found button[aria-pressed=true]{background:var(--mark);color:var(--on-mark)}
+.found b{display:block}
+.found span{display:block;margin-top:4px}
+.found .critical b{color:var(--bad)}
+.found [aria-pressed=true] b{color:inherit}
+.quote{border-top:1px solid var(--line)}
+.quote>p{margin-top:10px;padding-inline-end:max(0px,100% - 75ch)}
+form{margin-block:20px 12px}
+label{display:block;font-weight:600;margin-bottom:6px}
+.row{display:flex;gap:10px}
+input{flex:1;font:inherit;min-height:44px;padding:8px 12px;border:1px solid var(--ink);border-radius:6px;background:none;color:inherit}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+.presets button{font-weight:400;font-size:15px;border-color:var(--line)}
+#verdict{margin-top:20px;min-height:84px}
+#verdict strong{font-size:22px;display:block}
+#verdict .no{color:var(--bad)}#verdict .yes{color:var(--ok)}
+@media(max-width:760px){.work{grid-template-columns:minmax(0,1fr)}.doc,.found,textarea{height:52vh}.row{flex-direction:column}}
+@media(prefers-reduced-motion:no-preference){.doc{scroll-behavior:smooth}}

@@ -5,8 +5,6 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = ROOT / "prompts"
 TEMPLATES_DIR = ROOT / "templates"
@@ -25,6 +23,8 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
+        from dotenv import load_dotenv  # lazy: the browser demo has no .env and no dotenv
+
         load_dotenv(ROOT / ".env")
         load_dotenv()
         return cls(

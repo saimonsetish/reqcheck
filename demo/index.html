@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>reqcheck: демо</title>
+<meta name="description" content="Проверка ТЗ прямо в браузере: находки с цитатами из документа.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band">
+  <h1>Найдите противоречия в ТЗ до разработки</h1>
+  <p>reqcheck показывает дефект вместе со строкой, где он находится. Здесь работают правила без LLM, прямо в вашем браузере: текст никуда не отправляется. <a href="https://github.com/saimonsetish/reqcheck">Код на GitHub</a></p>
+</header>
+
+<main class="band work">
+  <section aria-labelledby="doc-title">
+    <div class="bar">
+      <h2 id="doc-title">Документ</h2>
+      <button id="edit" type="button">Вставить своё ТЗ</button>
+      <button id="run" type="button" class="main" hidden>Проверить</button>
+      <button id="reset" type="button" hidden>Вернуть пример</button>
+    </div>
+    <p id="note" class="note">Вымышленный пример, дефекты в нём оставлены намеренно.</p>
+    <ol id="doc" class="doc" tabindex="0" aria-label="Текст документа по строкам"></ol>
+    <textarea id="text" hidden aria-label="Текст ТЗ" spellcheck="false" placeholder="Вставьте текст ТЗ на русском, можно с разметкой Markdown"></textarea>
+  </section>
+  <section aria-labelledby="found-title">
+    <div class="bar"><h2 id="found-title">Находки</h2></div>
+    <p id="status" class="note" role="status"></p>
+    <ul id="found" class="found"></ul>
+  </section>
+</main>
+
+<section class="band quote" aria-labelledby="quote-title">
+  <h2 id="quote-title">Попробуйте обмануть проверку цитат</h2>
+  <p>LLM может сослаться на текст, которого в документе нет, или незаметно изменить число. Впишите цитату так, как её могла бы привести модель: reqcheck сверит её с документом выше.</p>
+  <form id="qform">
+    <label for="quote">Цитата</label>
+    <div class="row"><input id="quote" autocomplete="off" value="Клиент задаёт месячный лимит сдачи от 500 до 90 000 ₸"><button class="main">Сверить</button></div>
+  </form>
+  <div id="presets" class="presets" aria-label="Примеры цитат"></div>
+  <div id="verdict" role="status"></div>
+</section>
+
+<script id="sample" type="application/json">__SAMPLE__</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
