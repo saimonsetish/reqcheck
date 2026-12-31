@@ -55,6 +55,26 @@ class GlossaryTerm(BaseModel):
     anchor: str = ""
 
 
+class Fact(BaseModel):
+    """Deterministically extracted entity (always a verbatim quote) + what the checks concluded about it."""
+    kind: Literal["amount", "range", "date", "time_rule", "unit"]
+    quote: str
+    anchor: str
+    line: int = 0
+    value: str = ""
+    unit: str = ""
+    status: str = ""
+
+
+class EmptySection(BaseModel):
+    title: str
+    anchor: str
+    severity: Severity
+    reason: str
+    fix: str
+    finding_id: str = ""
+
+
 class Quantity(BaseModel):
     kind: Literal["amount", "unit", "threshold", "time_rule", "other"]
     quote: str
@@ -159,6 +179,27 @@ class Finding(BaseModel):
     verified: bool = False
     match_score: float = 0.0
 
+    @property
+    def category(self) -> str:
+        """Defect type for humans (тип), derived from the criterion."""
+        return CATEGORY.get(self.criterion, "качество формулировки")
+
+    def to_public(self) -> dict:
+        """Unified finding shape: {тип, severity, цитата, место, причина, исправление} (+ trace fields)."""
+        return {"id": self.id, "type": self.category, "severity": self.severity, "quote": self.quote,
+                "location": self.location, "reason": self.why, "fix": self.fix or self.rewrite,
+                "criterion": self.criterion, "rule": self.rule or self.origin, "req_ids": self.req_ids,
+                "confidence": round(self.confidence, 2)}
+
+
+CATEGORY = {
+    "unambiguous": "неоднозначность", "verifiable": "непроверяемость", "consistent": "противоречие",
+    "correct": "ошибка/некорректность", "complete": "неполнота", "able_to_be_validated": "нет приёмки/тестов",
+    "singular": "неатомарность", "appropriate": "детали реализации", "conforming": "оформление/стандарт",
+    "traceable": "нет трассировки", "ranked": "нет приоритета", "feasible": "нереализуемость",
+    "necessary": "лишнее требование", "comprehensible": "понятность/термины",
+}
+
 
 class CriticVerdict(BaseModel):
     finding_id: str
@@ -183,6 +224,14 @@ class RunStats(BaseModel):
     failures: list[str] = []
 
 
+class QualityScore(BaseModel):
+    total: int = 0                       # 0..100
+    grade: str = ""                      # A..E
+    by_type: dict[str, int] = {}         # sub-score per defect type
+    penalty: float = 0.0
+    formula: str = ""
+
+
 class Passport(BaseModel):
     document: str
     date: str
@@ -196,7 +245,9 @@ class Report(BaseModel):
     requirements: list[Requirement]
     glossary: list[GlossaryTerm] = []
     quantities: list[Quantity] = []
-    empty_sections: list[str] = []
+    empty_sections: list[EmptySection] = []
+    facts: list[Fact] = []
+    identifiers: list[str] = []
     findings: list[Finding]
     set_review: Optional[SetReview] = None
     checklist: list[ChecklistRow] = []
@@ -204,3 +255,6 @@ class Report(BaseModel):
     stats: RunStats = RunStats()
     verdict: str = "NO-GO"
     verdict_reason: str = ""
+    score: QualityScore = QualityScore()
+    unverified_requirements: list[str] = []
+    llm_skipped: list[str] = []          # requirements not sent to the LLM in --fast mode

@@ -1,6 +1,6 @@
 # Отчёт о проверке требований
 
-{% if mock %}> ⚠️ **Запуск с offline-заглушкой LLM (`{{ p.model }}`)** — отчёт построен без реальной модели. Выполнены только детерминированные проверки и эвристическая нарезка.
+{% if mock %}> ⚠️ **Запуск с offline-заглушкой LLM (`{{ p.model }}`)** — отчёт построен без реальной модели, смысловая проверка не выполнялась. Выполнены только детерминированные проверки и эвристическая нарезка.
 
 {% endif %}## 1. Паспорт запуска
 
@@ -33,7 +33,7 @@
 
 > {{ r.quote | oneline }} — {{ r.anchor }}
 
-{% for f in fs %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}{% if f.rule %}, правило {{ f.rule }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+{% for f in fs %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.rule %}, правило {{ f.rule }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
 {% if f.fix %}  - Что исправить: {{ f.fix }}
@@ -50,7 +50,7 @@
 ### 4.1 Замечания по набору
 
 {% if not set_findings %}Замечаний нет.
-{% endif %}{% for f in set_findings %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}{% if f.req_ids %}; {{ f.req_ids | join(", ") }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
+{% endif %}{% for f in set_findings %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}{% if f.req_ids %}; {{ f.req_ids | join(", ") }}{% endif %}, уверенность {{ "%.2f" | format(f.confidence) }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
 {% if f.fix %}  - Что исправить: {{ f.fix }}
@@ -71,7 +71,7 @@
 {% if lint_set %}
 ### 4.4 Детерминированные проверки документа (линт)
 
-{% for f in lint_set %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ crit_ru.get(f.criterion, f.criterion) }}** ({{ f.location }}, {{ f.rule }})
+{% for f in lint_set %}- **{{ f.id }} · {{ sev_icon[f.severity] }} {{ sev_ru[f.severity] }} · {{ f.category }}** ({{ crit_ru.get(f.criterion, f.criterion) }}) ({{ f.location }}, {{ f.rule }})
   - Цитата: «{{ f.quote | oneline }}»
   - Почему дефект: {{ f.why }}
   - Что исправить: {{ f.fix }}
@@ -81,12 +81,17 @@
 
 | Показатель | Значение |
 |---|---|
+| **Индекс качества** | **{{ score.total }}/100 (класс {{ score.grade }})** |
 | Требований выделено | {{ reqs | length }} |
 | Нарушений всего | {{ findings | length }} |
 | 🔴 Критичных | {{ counts.critical }} |
 | 🟠 Существенных | {{ counts.major }} |
 | 🟡 Незначительных | {{ counts.minor }} |
 | Не прошли проверку цитаты (отброшены) | {{ dropped }} |
+
+{% if score.by_type %}**Индекс по типам дефектов** (100 — дефектов этого типа нет): {% for k, v in score.by_type.items() %}{{ k }} {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}.
+
+{% endif %}_Формула индекса: {{ score.formula }}. Штраф P = {{ score.penalty }}._
 
 **Легенда критичности:** 🔴 critical — требование непроверяемо, противоречиво или неполно настолько, что разработка/тестирование невозможны; 🟠 major — высокий риск ошибочной реализации; 🟡 minor — улучшение качества формулировки.
 
@@ -137,19 +142,32 @@
 |---|---|---|
 {% for c in checklist %}| {{ c.item | cell }} | {{ c.answer }} | {{ c.justification | cell }}{% if c.quote %} — «{{ c.quote | cell | trunc(120) }}»{% endif %} |
 {% endfor %}{% endif %}
-{% if glossary or quantities or empty_sections %}
-### 7.4 Извлечённые сущности
-{% if glossary %}
-**Глоссарий:** {% for g in glossary %}{{ g.term }}{% if g.definition %} — {{ g.definition | cell }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
-{% endif %}{% if quantities %}
-**Суммы, единицы, пороги, временные правила:**
-{% for q in quantities %}- {{ q.kind }}: «{{ q.quote | oneline | trunc(140) }}» {{ q.anchor }}
-{% endfor %}{% endif %}{% if empty_sections %}
-**Пустые разделы/заглушки:** {{ empty_sections | join("; ") }}
-{% endif %}{% endif %}
+{% if facts or glossary or empty_sections %}
+### 7.4 Извлечённые сущности и результат их проверки
+{% if facts %}
+Числа, диапазоны, даты и временные правила извлечены кодом (без LLM) и сверены между собой правилами C-* (диапазоны, арифметика критериев приёмки, граница периода, граничные значения, типы параметров).
 
-### Не проверено
+| Тип | Цитата | Место | Значение | Статус проверки |
+|---|---|---|---|---|
+{% for q in facts %}| {{ q.kind }} | «{{ q.quote | cell | trunc(80) }}» | {{ q.anchor }} | {{ (q.value ~ (" " ~ q.unit if q.unit else "")) | cell or "—" }} | {{ q.status }} |
+{% endfor %}{% endif %}{% if glossary %}
+**Глоссарий (термины предметной области):** {% for g in glossary %}{{ g.term }}{% if g.definition %} — {{ g.definition | cell }}{% else %} _(определения в документе нет)_{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}
+{% endif %}{% if identifiers %}
+**Технические идентификаторы (не термины глоссария):** {{ identifiers | join(", ") }}
+{% endif %}{% if empty_sections %}
+**Пустые разделы и заглушки:**
 
-{% if unchecked %}{% for u in unchecked %}- не проверено: {{ u }}
-{% endfor %}{% else %}Все этапы выполнены.
+| Раздел | Место | Критичность | Почему это дефект | Что сделать | Замечание |
+|---|---|---|---|---|---|
+{% for e in empty_sections %}| {{ e.title | cell }} | {{ e.anchor }} | {{ sev_icon[e.severity] }} {{ sev_ru[e.severity] }} | {{ e.reason | cell }} | {{ e.fix | cell }} | {{ e.finding_id or "—" }} |
+{% endfor %}{% endif %}{% endif %}
+
+### Полнота прогона
+
+{% if unchecked %}Часть этапов не выполнена, вердикт предварительный:
+{% for u in unchecked %}- не проверено: {{ u }}
+{% endfor %}{% else %}Все 8 этапов выполнены без сбоев.
+{% endif %}- Замечаний отброшено проверкой цитат (цитата не найдена в документе): {{ dropped }}.
+- Требований отброшено (цитата нарезки не найдена в документе): {{ unverified_reqs | length }}{% if unverified_reqs %} ({{ unverified_reqs | join(", ") }}){% endif %}.
+{% if llm_skipped %}- Режим --fast: в LLM не отправлялись (проверены только кодом): {{ llm_skipped | join(", ") }}.
 {% endif %}

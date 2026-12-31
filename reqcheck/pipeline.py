@@ -2,20 +2,27 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
 from reqcheck import __version__  # noqa: F401
 from reqcheck.config import Settings, agent_version
 from reqcheck.ingest import ingest, transcribe_pdf_with_llm
+from reqcheck.checks import attach_fact_status, check_glossary, extract_facts, facts_sheet, split_glossary
 from reqcheck.lint import run_lint
+from reqcheck.lint.rules import find_empty_sections
 from reqcheck.llm import CachedClient, LLMClient, make_client
 from reqcheck.render import compute_verdict, markdown_to_docx, render_markdown
-from reqcheck.review import fill_checklist, review_requirements, review_set, set_findings
-from reqcheck.schemas import Finding, Passport, Report, Requirement, SegmentationResult
+from reqcheck.render.score import quality_score
+from reqcheck.review import fill_checklist, review_requirements, review_set, set_findings, suspicious
+from reqcheck.schemas import EmptySection, Finding, Passport, Report, Requirement, SegmentationResult
 from reqcheck.segment import segment
-from reqcheck.verify import assign_finding_ids, critic_pass, dedupe, verify_quotes
+from reqcheck.verify import assign_finding_ids, critic_pass, dedupe, verify_quotes, verify_requirements
+
+WORKERS = int(os.getenv("REQCHECK_WORKERS", "3"))  # parallel LLM stages; the shared RateLimiter still caps RPM
 
 CHECKLIST_HINT = re.compile(r"ревью\s+требований|чек-?лист", re.I)
 
@@ -41,7 +48,7 @@ def attach_req_ids(findings: list[Finding], reqs: list[Requirement]) -> None:
 def run(input_path: str | Path, report_path: str | Path, settings: Optional[Settings] = None,
         provider: Optional[str] = None, use_critic: bool = True, use_cache: bool = True,
         write_docx: bool = True, write_json: bool = True, llm: Optional[LLMClient] = None,
-        log: Callable[[str], None] = lambda s: None) -> Report:
+        log: Callable[[str], None] = lambda s: None, fast: bool = False) -> Report:
     settings = settings or Settings.load()
     unchecked: list[str] = []
     fail = unchecked.append
@@ -64,38 +71,48 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
     try:
         seg = segment(doc, client)
     except Exception as e:
-        fail(f"Нарезка на требования: {type(e).__name__}")
+        fail(f"Нарезка на требования: {type(e).__name__}: {str(e)[:500]}")
         seg = SegmentationResult(requirements=[])
     reqs = seg.requirements
+    unverified = verify_requirements(doc, reqs)  # segmentation quotes must exist in the source, like findings
+    if unverified:
+        log(f"   отброшено требований с невалидной цитатой: {len(unverified)}")
+        reqs = [r for r in reqs if r.report_id not in set(unverified)]
+    glossary, identifiers = split_glossary([g for g in seg.glossary if doc.locate(g.term)[0] >= 85])  # verified terms
 
-    # 3. LINT
-    log("3/8 lint…")
-    lint_findings = run_lint(doc)
+    # 3. LINT + entity checks (deterministic)
+    log("3/8 lint + проверки сущностей…")
+    lint_findings = run_lint(doc) + check_glossary(doc, glossary)
     attach_req_ids(lint_findings, reqs)
+    facts = extract_facts(doc)
+    sheet = facts_sheet(facts)
 
-    # 4–6. LLM reviews
+    # 4–6. LLM reviews (independent → run in parallel; the rate limiter is shared and thread-safe)
     llm_findings: list[Finding] = []
     sr = None
     checklist = []
-    if reqs:
-        log("4/8 per-requirement review…")
-        llm_findings += review_requirements(doc, reqs, client, fail)
-    else:
-        fail("Проверка требований (нет выделенных требований)")
-    log("5/8 set-level review…")
-    try:
-        sr = review_set(doc, reqs, client)
-        llm_findings += set_findings(sr)
-    except Exception as e:
-        fail(f"Проверка набора требований: {type(e).__name__}")
-    if CHECKLIST_HINT.search(doc.plain_text()):
-        log("6/8 checklist autofill…")
+    to_review, skipped = (suspicious(reqs, lint_findings) if fast else (reqs, []))
+    if skipped:
+        log(f"   --fast: в LLM уходит {len(to_review)} из {len(reqs)} требований")
+    log("4–6/8 LLM: требования · набор · чек-лист…")
+    with ThreadPoolExecutor(max_workers=max(1, WORKERS)) as pool:
+        fut_req = pool.submit(review_requirements, doc, to_review, client, fail, sheet) if to_review else None
+        fut_set = pool.submit(review_set, doc, reqs, client)
+        fut_chk = pool.submit(fill_checklist, doc, client) if CHECKLIST_HINT.search(doc.plain_text()) else None
+        if fut_req is not None:
+            llm_findings += fut_req.result()
+        elif not reqs:
+            fail("Проверка требований (нет выделенных требований)")
         try:
-            checklist = fill_checklist(doc, client).rows
+            sr = fut_set.result()
+            llm_findings += set_findings(sr)
         except Exception as e:
-            fail(f"Автозаполнение чек-листа: {type(e).__name__}")
-    else:
-        log("6/8 checklist: в документе не найден, пропуск")
+            fail(f"Проверка набора требований: {type(e).__name__}: {str(e)[:500]}")
+        if fut_chk is not None:
+            try:
+                checklist = fut_chk.result().rows
+            except Exception as e:
+                fail(f"Автозаполнение чек-листа: {type(e).__name__}: {str(e)[:500]}")
 
     # 7. VERIFY
     log("7/8 verify (quotes → dedupe → critic)…")
@@ -109,19 +126,31 @@ def run(input_path: str | Path, report_path: str | Path, settings: Optional[Sett
 
     # 8. RENDER
     log("8/8 render…")
+    attach_fact_status(facts, kept)
+    by_loc = {(f.rule, f.location): f.id for f in kept}
+    empties = [EmptySection(title=ln.text.strip(), anchor=ln.anchor(), severity=sev, reason=reason, fix=fix,  # type: ignore[arg-type]
+                            finding_id=by_loc.get(("L-EMPTY-SECTION", ln.anchor()), ""))
+               for ln, sev, reason, fix, _ in find_empty_sections(doc)]
+    quantities = [q for q in seg.quantities if doc.locate(q.quote)[0] >= 90]  # LLM entities: verified too
     report = Report(
         passport=Passport(document=doc.name, date=dt.date.today().isoformat(), model=client.model,
                           agent_version=agent_version(), doc_hash=doc.raw_hash),
-        requirements=reqs, glossary=seg.glossary, quantities=seg.quantities, empty_sections=seg.empty_sections,
+        requirements=reqs, glossary=glossary, identifiers=[g.term for g in identifiers], quantities=quantities,
+        empty_sections=empties, facts=facts,
         findings=kept, set_review=sr, checklist=checklist, unchecked=unchecked, stats=client.stats,
+        unverified_requirements=unverified, llm_skipped=[r.report_id for r in skipped],
     )
+    report.score = quality_score(kept, len(reqs))  # before the verdict: the verdict uses it
     report.verdict, report.verdict_reason = compute_verdict(report)
     md = render_markdown(report, mock=(client.model == "mock-offline"), dropped=len(dropped))
     out = Path(report_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md, encoding="utf-8")
     if write_json:
-        out.with_suffix(".json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        import json
+        data = report.model_dump(mode="json")
+        data["findings_unified"] = [f.to_public() for f in kept]  # {type, severity, quote, location, reason, fix}
+        out.with_suffix(".json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     if write_docx:
         try:
             markdown_to_docx(md, out.with_suffix(".docx"))

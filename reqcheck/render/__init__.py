@@ -41,11 +41,13 @@ def compute_verdict(report: Report) -> tuple[str, str]:
     if not report.requirements:
         return "NO-GO", "Требования не были выделены из документа; оценить готовность к разработке невозможно. Повторите запуск (см. «Не проверено»)."
     tail = " Часть проверок не выполнена (см. «Не проверено»), вердикт предварительный." if report.unchecked else ""
-    if contr or len(crit) >= 3:
-        why = (f"Выявлено критичных дефектов: {len(crit)} (из них противоречий: {len(contr)}), существенных: {len(major)}. "
+    sc = report.score.total if report.score.formula else 100  # score not computed (old callers) → ignore it
+    if contr or len(crit) >= 3 or sc < 40:
+        why = (f"Выявлено критичных дефектов: {len(crit)} (из них противоречий: {len(contr)}), существенных: {len(major)}; "
+               f"индекс качества {sc}/100. "
                "Начинать разработку и тестирование нельзя: сначала нужно устранить критичные дефекты из списка «Топ-5».")
         return "NO-GO", "**Разработка: нет. Тестирование: нет.** " + why + tail
-    if crit or len(major) >= 5:
+    if crit or len(major) >= 5 or sc < 75:
         return "GO WITH CONDITIONS", ("**Разработка: частично (только по требованиям без критичных замечаний). Тестирование: после закрытия «Топ-5».** " + f"Критичных: {len(crit)}, существенных: {len(major)}. Разработку можно начинать только по "
                                       "требованиям без критичных замечаний; перед тестированием закрыть пункты «Топ-5».") + tail
     return "GO", ("**Разработка: да. Тестирование: да.** " + f"Критичных дефектов нет, существенных: {len(major)}. Разработку и тестирование начинать можно; "
@@ -120,6 +122,8 @@ def render_markdown(report: Report, mock: bool = False, dropped: int = 0) -> str
         questions=[(o, qs[o]) for o in ("business", "architecture", "security", "qa") if qs.get(o)],
         tests=tests, checklist=report.checklist, glossary=report.glossary, quantities=report.quantities,
         empty_sections=report.empty_sections, unchecked=report.unchecked, mock=mock,
+        facts=report.facts, identifiers=report.identifiers, score=report.score,
+        unverified_reqs=report.unverified_requirements, llm_skipped=report.llm_skipped,
     )
 
 

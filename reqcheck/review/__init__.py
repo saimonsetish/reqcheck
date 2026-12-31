@@ -7,7 +7,44 @@ from reqcheck import prompts
 from reqcheck.ingest.document import Document
 from reqcheck.schemas import (ChecklistResult, Finding, Requirement, ReqReviewBatch, SetReview)
 
-BATCH = 10
+import os
+import re
+
+BATCH = int(os.getenv("REQCHECK_BATCH", "20"))  # fewer, larger calls: free-tier quotas are low
+# "sections": send only the sections of the batch + a facts sheet (default, ~3-5x fewer input tokens);
+# "full": the whole document in every call (old behaviour, maximum context).
+CONTEXT = os.getenv("REQCHECK_CONTEXT", "sections")
+
+
+def _section_of(doc: Document, anchor: str) -> str | None:
+    m = re.search(r"L(\d+)", anchor or "")
+    ln = doc.line(int(m.group(1))) if m else None
+    return ln.section if ln else None
+
+
+def context_for(doc: Document, anchors: list[str], facts_sheet: str = "") -> str:
+    """Relevant slice of the document for an LLM call: the sections the items live in, the table of contents
+    (all headings) and a compact sheet of numeric facts from the whole document (cross-section consistency)."""
+    if CONTEXT == "full":
+        return doc.anchored_text()
+    secs = {s for s in (_section_of(doc, a) for a in anchors) if s is not None}
+    if not secs:
+        return doc.anchored_text()
+    text = doc.anchored_text(secs)
+    if facts_sheet:
+        text += "\n\nСПРАВКА: числа, диапазоны и временные правила из ВСЕГО документа (для проверки согласованности):\n" + facts_sheet
+    return text
+
+
+def suspicious(reqs: list[Requirement], lint: list[Finding]) -> tuple[list[Requirement], list[Requirement]]:
+    """--fast triage: send to the LLM only requirements that lint already flagged or that carry numbers,
+    conditions or modal verbs. The rest are listed in the report as "не проверено LLM" (never silently)."""
+    flagged = {rid for f in lint for rid in f.req_ids}
+    hot = re.compile(r"\d|если|когда|при\s|кроме|исключ|не\s+более|не\s+менее|до\s|после|должн|shall|must", re.I)
+    picked, skipped = [], []
+    for r in reqs:
+        (picked if r.report_id in flagged or hot.search(r.quote) else skipped).append(r)
+    return picked, skipped
 
 
 def _batches(items: list, n: int):
@@ -15,21 +52,22 @@ def _batches(items: list, n: int):
         yield items[i:i + n]
 
 
-def review_requirements(doc: Document, reqs: list[Requirement], llm, on_fail: Callable[[str], None]) -> list[Finding]:
-    """Stage 4: per-requirement review in batches of ~10 with the full document in context."""
+def review_requirements(doc: Document, reqs: list[Requirement], llm, on_fail: Callable[[str], None],
+                        facts_sheet: str = "") -> list[Finding]:
+    """Stage 4: per-requirement review in batches of BATCH; context = sections of the batch + facts sheet."""
     findings: list[Finding] = []
     by_id = {r.report_id: r for r in reqs}
     for b in _batches(reqs, BATCH):
         listing = json.dumps(
             [{"report_id": r.report_id, "source_id": r.source_id, "type": r.type, "anchor": r.anchor, "quote": r.quote}
              for r in b], ensure_ascii=False, indent=1)
-        prompt = (f"ДОКУМЕНТ (с якорями):\n\n{doc.anchored_text()}\n\n"
+        prompt = (f"ДОКУМЕНТ (с якорями):\n\n{context_for(doc, [r.anchor for r in b], facts_sheet)}\n\n"
                   f"ПАКЕТ ТРЕБОВАНИЙ ДЛЯ ПРОВЕРКИ ({len(b)} шт.):\n{listing}")
         try:
             res = llm.generate(system=prompts.system("review_requirements"), prompt=prompt,
                                schema=ReqReviewBatch, tag="review_requirements")
         except Exception as e:  # graceful degradation
-            on_fail(f"Проверка требований {b[0].report_id}–{b[-1].report_id}: {type(e).__name__}")
+            on_fail(f"Проверка требований {b[0].report_id}–{b[-1].report_id}: {type(e).__name__}: {str(e)[:500]}")
             continue
         for rv in res.reviews:
             req = by_id.get(rv.report_id)

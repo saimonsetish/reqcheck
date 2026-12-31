@@ -20,6 +20,7 @@ def main(
     no_critic: bool = typer.Option(False, "--no-critic", help="Пропустить критический проход (экономит вызовы)"),
     no_cache: bool = typer.Option(False, "--no-cache", help="Не использовать дисковый кэш"),
     no_docx: bool = typer.Option(False, "--no-docx", help="Не создавать DOCX-копию"),
+    fast: bool = typer.Option(False, "--fast", help="В LLM отправлять только подозрительные требования (линт-флаги, числа, условия)"),
     quiet: bool = typer.Option(False, "--quiet", "-q"),
 ) -> None:
     settings = Settings.load()
@@ -28,7 +29,7 @@ def main(
     log = (lambda s: None) if quiet else (lambda s: typer.echo(s, err=True))
     try:
         report = run(input_path, report_path, settings=settings, provider=provider, use_critic=not no_critic,
-                     use_cache=not no_cache, write_docx=not no_docx, log=log)
+                     use_cache=not no_cache, write_docx=not no_docx, log=log, fast=fast)
     except RuntimeError as e:  # e.g. missing API key
         typer.secho(str(e), fg=typer.colors.RED, err=True)
         raise typer.Exit(2)
@@ -37,7 +38,8 @@ def main(
         raise typer.Exit(2)
     c = {s: sum(1 for f in report.findings if f.severity == s) for s in ("critical", "major", "minor")}
     typer.echo(f"Готово: {report_path} · требований {len(report.requirements)} · замечаний {len(report.findings)} "
-               f"(критичных {c['critical']}, существенных {c['major']}, незначительных {c['minor']}) · вердикт {report.verdict}")
+               f"(критичных {c['critical']}, существенных {c['major']}, незначительных {c['minor']}) · "
+               f"индекс качества {report.score.total}/100 ({report.score.grade}) · вердикт {report.verdict}")
     if report.unchecked:
         typer.echo(f"Не проверено: {len(report.unchecked)} (см. раздел «Не проверено» в отчёте)", err=True)
 

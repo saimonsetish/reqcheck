@@ -57,11 +57,17 @@ WEAK: list[tuple[str, str, str]] = [
 ]
 
 
+WEAK_C = [(re.compile(p, re.I), label, sev) for p, label, sev in WEAK]
+WEAK_ANY = re.compile("|".join(f"(?:{p})" for p, _, _ in WEAK), re.I)  # one pass per line as a pre-filter
+
+
 def rule_weak_words(doc: Document) -> list[Finding]:
     out = []
     for ln in _body_lines(doc):
-        for pat, label, sev in WEAK:
-            for m in re.finditer(pat, ln.text, re.I):
+        if not WEAK_ANY.search(ln.text):
+            continue
+        for rx, label, sev in WEAK_C:
+            for m in rx.finditer(ln.text):
                 out.append(_mk(
                     "L-WEAK", ln, _snip(ln.text, m.start(), m.end()), "unambiguous", sev,
                     f"Нечёткая формулировка «{m.group(0).strip()}» ({label}): требование нельзя однозначно "
@@ -78,6 +84,9 @@ PLACEHOLDER = [
 ]
 
 
+PLACEHOLDER_ANY = re.compile("|".join(f"(?:{p})" for p in PLACEHOLDER), re.I)
+
+
 def rule_placeholders(doc: Document) -> list[Finding]:
     out = []
     unfilled_rows: list[Line] = []
@@ -87,7 +96,7 @@ def rule_placeholders(doc: Document) -> list[Finding]:
             unfilled_rows.append(ln)  # aggregated below: one finding for the whole checklist
             continue
         hit = None
-        for pat in PLACEHOLDER:
+        for pat in (PLACEHOLDER if PLACEHOLDER_ANY.search(t) else ()):
             m = re.search(pat, t, re.I)
             if m:
                 hit = (m.start(), m.end(), m.group(0))
@@ -143,6 +152,7 @@ NFR_KW = re.compile(
     r"\b(в\s+течение|время\s+(?:отклика|обработки|доставки)|производительн\w*|доступност\w*|нагрузк\w*|"
     r"пропускн\w*|задержк\w*|отклик\w*|latency|throughput|availability|uptime|sla)\b", re.I)
 HAS_NUM = re.compile(r"\d")
+REQ_ID = re.compile(r"\b[A-Za-zА-Яа-я]{1,4}-\d+(?:\.\d+)*")  # "NFR-3": the digit is an ID, not a target
 PERCENTILE = re.compile(r"(p\s?9\d|перцентил\w*|percentile|9[05]\s?%|99[.,]\d+\s?%|rps|tps|запрос\w*\s+в\s+секунд|при\s+нагрузке|"
                         r"измеря\w*|точк\w*\s+измерения|от\s+момента|до\s+момента)", re.I)
 TIME_WORD = re.compile(r"\b(секунд\w*|минут\w*|час\w*|мс|миллисекунд\w*|сутк\w*|дн(?:я|ей|ь))\b", re.I)
@@ -155,7 +165,7 @@ def rule_nfr(doc: Document) -> list[Finding]:
         m = NFR_KW.search(t)
         if not m:
             continue
-        if not HAS_NUM.search(t) and not TIME_WORD.search(t):
+        if not HAS_NUM.search(REQ_ID.sub("", t)) and not TIME_WORD.search(t):
             out.append(_mk(
                 "L-NFR-TARGET", ln, _snip(t, m.start(), m.end()), "verifiable", "major",
                 "Нефункциональное требование без числового целевого значения: невозможно определить, выполнено ли оно.",
@@ -230,11 +240,12 @@ API_SECTION = re.compile(r"\b(API|REST|Swagger|OpenAPI|эндпоинт\w*|ин�
 
 def rule_impl(doc: Document) -> list[Finding]:
     out = []
+    api_sections = {sec for sec, lines in doc.section_lines().items()   # computed once, not per line (was O(n²))
+                    if API_SECTION.search(" ".join(l.text for l in lines if l.is_heading))}
     for ln in _body_lines(doc):
         if not MODAL.search(ln.text):
             continue
-        sec_text = " ".join(l.text for l in doc.lines if l.section == ln.section and l.is_heading)
-        if API_SECTION.search(sec_text):
+        if ln.section in api_sections:
             continue
         m = IMPL.search(ln.text)
         if m:
@@ -375,7 +386,7 @@ def rule_status(doc: Document) -> list[Finding]:
                 tail = tail[: nxt.start()]
             rest = tail
             if len(tail.strip(" —–-:.|*`")) < 12:  # bare code heading: description is on the following lines
-                follow = [l.text for l in doc.lines if ln.no < l.no <= ln.no + 4 and l.text.strip() and not l.is_heading]
+                follow = [l.text for l in doc.around(ln.no + 1, 0, 3) if l.text.strip() and not l.is_heading]
                 for ft in follow:
                     if CODE_AT.search(ft):
                         break
@@ -386,12 +397,12 @@ def rule_status(doc: Document) -> list[Finding]:
             if not foreign:
                 continue
             c2, fm = foreign[0]
-            if True:  # foreign-code wording in the description of this code (with or without own wording)
-                out.append(_mk(
-                    "L-STATUS-MISMATCH", ln, _snip(ln.text, m.start(), m.end() + 40, 20), "correct", "major",
-                    f"Код {code} описан формулировкой, соответствующей {c2} («{fm.group(0)}»): код ответа и описание расходятся.",
-                    f"Привести код и описание к одному значению (для «{fm.group(0)}» используется {c2})."))
-                break
+            # foreign-code wording in the description of this code (with or without own wording)
+            out.append(_mk(
+                "L-STATUS-MISMATCH", ln, _snip(ln.text, m.start(), m.end() + 40, 20), "correct", "major",
+                f"Код {code} описан формулировкой, соответствующей {c2} («{fm.group(0)}»): код ответа и описание расходятся.",
+                f"Привести код и описание к одному значению (для «{fm.group(0)}» используется {c2})."))
+            break
         # success + ERROR in the same line
         if re.search(r"\b200\b", ln.text) and re.search(r"\bERROR\b|\bошибк\w*", ln.text, re.I) and re.search(r"HTTP|статус|код", ln.text, re.I):
             m = re.search(r"\b200\b", ln.text)
@@ -412,25 +423,81 @@ def rule_status(doc: Document) -> list[Finding]:
 
 
 # ---------------- empty sections ----------------
-def rule_empty_sections(doc: Document) -> list[Finding]:
+PLACEHOLDER_ONLY = re.compile(r"^\W*(?:TBD|TODO|tbd|-|—|–|\.\.\.|…|заполня\w+.*|будет\s+(?:заполнен|определен)\w*.*|"
+                              r"уточня\w+.*|позже\.?|n/?a)\W*$", re.I)
+SEV_BY_TITLE = [
+    (re.compile(r"тестир|при[её]мк|acceptance|test", re.I), "critical",
+     "Нет информации для тестирования/приёмки: результат разработки нечем проверить.",
+     "Описать тестовые сценарии и критерии приёмки (позитивные, негативные, граничные) или сослаться на них."),
+    (re.compile(r"согласу|утвержд|подпис|approv", re.I), "major",
+     "Согласование не зафиксировано: не названы ответственные, документ нельзя считать утверждённым.",
+     "Заполнить подразделения, ФИО ответственных и отметки о согласовании."),
+    (re.compile(r"нефункц|nfr|безопасн|security|производ", re.I), "major",
+     "Нефункциональные требования/ограничения отсутствуют: качество и безопасность не заданы.",
+     "Задать измеримые НФТ (время, нагрузка, доступность, ИБ) с методом проверки."),
+]
+
+
+def _is_empty_table_row(t: str) -> bool:
+    return t.startswith("|") and not any(c.strip() for c in t.strip().strip("|").split("|"))
+
+
+def find_empty_sections(doc: Document) -> list[tuple[Line, str, str, str, list[Line]]]:
+    """Topmost sections whose whole subtree holds no content: only sub-headings, placeholders, table headers
+    with empty rows. Returns (heading, severity, reason, fix, subtree lines). Memoized per document."""
+    cached = getattr(doc, "_empty_cache", None)
+    if cached is not None:
+        return cached
     out = []
+    covered_until = -1
     lines = doc.lines
     for i, ln in enumerate(lines):
-        if not ln.is_heading:
+        if not ln.is_heading or ln.no <= covered_until:
             continue
-        body = []
+        sub = []
         for nxt in lines[i + 1:]:
             if nxt.is_heading and nxt.level <= ln.level:
                 break
-            if nxt.is_heading:
-                body.append("__sub__")
+            t0 = nxt.text.strip()
+            if t0 and not nxt.is_heading and not t0.startswith("|") and not PLACEHOLDER_ONLY.match(t0):
+                sub = None  # real content found: no need to walk the rest of the subtree
                 break
-            if nxt.text.strip():
-                body.append(nxt.text.strip())
-        if not body:
-            out.append(_mk("L-EMPTY-SECTION", ln, ln.text.strip(), "complete", "major",
-                           "Раздел объявлен, но не содержит текста.", "Заполнить раздел или удалить, указав причину."))
+            sub.append(nxt)
+        if sub is None:
+            continue
+        content = []
+        tbl: list[str] = []
+        for x in sub + [Line(0, "", "")]:
+            t = x.text.strip()
+            if t.startswith("|"):
+                if not TABLE_SEP.match(t):
+                    tbl.append(t)
+                continue
+            if tbl:  # table block ended: a header with only empty data rows carries no content
+                # header-only table or header + empty rows ("| | |" also matches TABLE_SEP) = no content
+                if len(tbl) > 1 and not all(_is_empty_table_row(r) for r in tbl[1:]):
+                    content.append("table")
+                tbl = []
+            if not t or x.is_heading or PLACEHOLDER_ONLY.match(t):
+                continue
+            content.append(t)
+        if content:
+            continue
+        sev, reason, fix = "major", "Раздел объявлен, но не содержит содержательного текста (пусто или заглушка).", \
+            "Заполнить раздел или удалить его, указав причину («не применимо, потому что …»)."
+        for rx, s2, r2, f2 in SEV_BY_TITLE:
+            if rx.search(ln.text):
+                sev, reason, fix = s2, r2, f2
+                break
+        out.append((ln, sev, reason, fix, sub))
+        covered_until = sub[-1].no if sub else ln.no
+    doc._empty_cache = out  # type: ignore[attr-defined]
     return out
+
+
+def rule_empty_sections(doc: Document) -> list[Finding]:
+    return [_mk("L-EMPTY-SECTION", ln, ln.text.strip(), "complete", sev, reason, fix)
+            for ln, sev, reason, fix, _ in find_empty_sections(doc)]
 
 
 ALL_RULES = [rule_weak_words, rule_placeholders, rule_nfr, rule_units, rule_andor, rule_singular,
@@ -441,4 +508,14 @@ def run_lint(doc: Document) -> list[Finding]:
     out: list[Finding] = []
     for rule in ALL_RULES:
         out.extend(rule(doc))
+    # a placeholder inside a section already reported as empty is the same defect: keep one finding
+    inside = {x.no for *_, sub in find_empty_sections(doc) for x in sub}
+    out = [f for f in out if not (f.rule == "L-PLACEHOLDER" and _line(f.location) in inside)]
+    from reqcheck.checks import run_checks  # entity cross-checks (ranges, AC arithmetic, period, coverage, types)
+    out.extend(run_checks(doc))
     return out
+
+
+def _line(loc: str) -> int:
+    m = re.search(r"L(\d+)", loc)
+    return int(m.group(1)) if m else -1

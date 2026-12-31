@@ -18,12 +18,16 @@ def test_weak_words():
 
 
 def test_placeholders():
-    assert "L-PLACEHOLDER" in rules("# 5. Тесты\nЗаполняются позже.")
+    # a section whose only content is a placeholder is reported once, as an empty section (not twice)
+    assert "L-EMPTY-SECTION" in rules("# 5. Тесты\nЗаполняются позже.")
+    assert "L-PLACEHOLDER" not in rules("# 5. Тесты\nЗаполняются позже.")
+    assert "L-PLACEHOLDER" in rules("# 5. Тесты\nКейс 1 описан. Остальное заполняются позже.")
     assert "L-PLACEHOLDER" in rules("# 1. A\nОдобрено: Да / Нет")
 
 
 def test_nfr_without_target_and_without_measure():
     assert "L-NFR-TARGET" in rules("# 3. НФТ\nСистема должна иметь высокую производительность.")
+    assert "L-NFR-TARGET" in rules("# 3. НФТ\nNFR-3. Доступность должна быть высокой.")  # ID digit is not a target
     assert "L-NFR-MEASURE" in rules("# 3. НФТ\nУведомление должно доставляться в течение минуты.")
     assert "L-NFR-MEASURE" not in rules("# 3. НФТ\nВремя отклика должно быть p95 ≤ 2 секунд при нагрузке 100 rps.")
 
