@@ -64,7 +64,7 @@ def parse_docx(path: Path) -> list[TextLine]:
 
 def parse_pdf(path: Path) -> tuple[list[TextLine], bool]:
     """PyMuPDF text + pdfplumber tables. Returns (lines, poor_text)."""
-    import fitz
+    import pymupdf as fitz
 
     doc = fitz.open(str(path))
     tables_by_page: dict[int, list[tuple[tuple, list[list[str]]]]] = {}

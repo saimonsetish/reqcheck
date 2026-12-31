@@ -7,7 +7,9 @@ from typing import Callable
 
 from reqcheck import prompts
 from reqcheck.ingest.document import Document
-from reqcheck.schemas import CriticResult, Finding, SetFinding
+from rapidfuzz import fuzz
+
+from reqcheck.schemas import CriticResult, Finding, Requirement, SetFinding
 
 THRESHOLD = 90.0
 SEV_RANK = {"critical": 0, "major": 1, "minor": 2}
@@ -17,14 +19,14 @@ def verify_quotes(doc: Document, findings: list[Finding]) -> tuple[list[Finding]
     """Fuzzy-match each quote against the SourceMap. Repair the location, drop what can't be found."""
     kept, dropped = [], []
     for f in findings:
-        score, anchor, matched = doc.locate(f.quote)
+        score, anchor, matched = doc.locate(f.quote, hint_line=_line_no(f.location))
         f.match_score = round(score, 1)
         if score >= THRESHOLD:
             f.verified = True
             if anchor:
                 f.location = anchor  # repair/standardize location from the SourceMap
-            if score < 100 and matched:
-                f.quote = matched.strip()  # normalized text actually found in the source
+            if matched:
+                f.quote = matched.strip()  # VERBATIM source text (original case and punctuation), not the normalized form
             kept.append(f)
         else:
             f.confidence = min(f.confidence, 0.3)
@@ -39,12 +41,20 @@ def _line_no(loc: str) -> int:
 
 def dedupe(findings: list[Finding]) -> list[Finding]:
     """Merge near-duplicates by (location line, criterion); keep the highest severity, merge text."""
-    groups: dict[tuple, Finding] = {}
+    groups: dict[tuple, list[Finding]] = {}
+    out: list[Finding] = []
     for f in findings:
-        key = (_line_no(f.location), f.criterion if f.origin != "lint" else f.criterion)
-        cur = groups.get(key)
+        key = (_line_no(f.location), f.criterion)
+        cur = next((g for g in groups.get(key, []) if _same_defect(g, f)), None)
+        if cur is None:  # same spot flagged by LLM and lint under different criteria (e.g. GET with a side effect)
+            cur = next((g for g in out if _line_no(g.location) == key[0] and g.criterion != f.criterion
+                        and "lint" in (g.origin, f.origin) and g.origin != f.origin
+                        and fuzz.partial_ratio(g.quote.lower(), f.quote.lower()) >= 90), None)
+            if cur is not None and SEV_RANK[f.severity] < SEV_RANK[cur.severity]:
+                cur.criterion = f.criterion
         if cur is None:
-            groups[key] = f
+            groups.setdefault(key, []).append(f)
+            out.append(f)
             continue
         if SEV_RANK[f.severity] < SEV_RANK[cur.severity]:
             cur.severity = f.severity
@@ -56,7 +66,29 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
         cur.confidence = min(0.95, max(cur.confidence, f.confidence) + 0.1)  # corroborated by 2 sources
         if f.origin != cur.origin and "lint" in (f.origin, cur.origin):
             cur.rule = cur.rule or f.rule
-    return list(groups.values())
+    return out
+
+
+def _same_defect(a: Finding, b: Finding) -> bool:
+    """Same line + same criterion is not enough: two different lint rules (e.g. two weak words) are two defects.
+    Merge when it is the same rule, or when an LLM finding and another finding quote overlapping text."""
+    if a.origin == "lint" and b.origin == "lint":
+        return a.rule == b.rule and fuzz.partial_ratio(a.quote, b.quote) >= 80
+    return fuzz.partial_ratio(a.quote.lower(), b.quote.lower()) >= 60
+
+
+def verify_requirements(doc: Document, reqs: list[Requirement]) -> list[str]:
+    """Segmentation quotes were never checked before. Repair anchors from the SourceMap; return IDs that failed."""
+    bad = []
+    for r in reqs:
+        score, anchor, matched = doc.locate(r.quote, hint_line=_line_no(r.anchor))
+        if score >= THRESHOLD:
+            r.anchor = anchor or r.anchor
+            if matched:
+                r.quote = matched
+        else:
+            bad.append(r.report_id)
+    return bad
 
 
 def assign_finding_ids(findings: list[Finding]) -> list[Finding]:
@@ -73,11 +105,12 @@ def critic_pass(doc: Document, findings: list[Finding], llm, on_fail: Callable[[
     listing = json.dumps(
         [{"finding_id": f.id, "criterion": f.criterion, "severity": f.severity, "location": f.location,
           "quote": f.quote, "why": f.why[:400]} for f in findings], ensure_ascii=False, indent=1)
+    # full document on purpose: the critic is also the recall pass and must see sections nobody flagged
     prompt = f"ДОКУМЕНТ (с якорями):\n\n{doc.anchored_text()}\n\nСПИСОК ЗАМЕЧАНИЙ ДЛЯ РЕЦЕНЗИИ:\n{listing}"
     try:
         res = llm.generate(system=prompts.system("critic"), prompt=prompt, schema=CriticResult, tag="critic")
     except Exception as e:
-        on_fail(f"Критический проход (critic): {type(e).__name__}")
+        on_fail(f"Критический проход (critic): {type(e).__name__}: {str(e)[:500]}")
         return findings
     by_id = {f.id: f for f in findings}
     out: list[Finding] = []
