@@ -8,7 +8,8 @@
 
 Contradictions in a spec are cheapest to fix before anyone writes code. An LLM can look for them, but it can
 also cite text that was never there. reqcheck combines an LLM review with deterministic rules, then looks up
-every quote in the source. No match, no finding.
+every quote in the source. No match, no finding. "No more than 15 minutes" quoted as "no more than 45 minutes" is
+not a match either.
 
 It targets Russian-language specs for banking and fintech features, and its reports are in Russian.
 
@@ -55,6 +56,17 @@ reqcheck docs/requirements.md out/report.md
 
 The full review sends the document text to the Gemini API. Do not use it on documents you may not share.
 
+**Two models that check each other.** Set `REQCHECK_SECOND_MODEL` in `.env` to add an independent reviewer: another
+Gemini model or any service with an OpenAI-compatible API, including a local one. The document text is sent to that
+service too.
+
+**In the browser.** A demo page runs the rules and the quote check locally with Pyodide:
+
+```bash
+python demo/build.py
+python -m http.server -d demo/site 8000
+```
+
 Input: `.md`, `.txt`, `.docx`, `.pdf`. Output: `report.md`, plus `report.docx` and `report.json` next to it.
 
 Sample report for this spec, made without an LLM: [`sample_output/offline_report.md`](sample_output/offline_report.md).
@@ -82,6 +94,9 @@ flowchart LR
   from ISO/IEC/IEEE 29148:2018 and IEEE 830-1998. Responses must match a Pydantic schema.
 - **The verdict is computed, not generated.** `GO`, `GO WITH CONDITIONS` or `NO-GO` follows from fixed rules over
   the findings and a 0–100 quality index. The formula is printed in the report.
+- **A second model is a reviewer, not a vote.** With two models, each reviews the document without seeing the other's
+  findings. What only one of them found goes to the other to refute, and a refutation needs a valid quote as well.
+  Disputed findings stay in the report with the objection, but do not affect the score or the verdict.
 - **A failed stage does not lose the report.** If an LLM review fails, that part is marked "not checked" and the
   rest is still rendered.
 
@@ -94,12 +109,16 @@ Stage-by-stage diagram (in Russian): [`docs/architecture.md`](docs/architecture.
    and digit grouping (`1 000` = `1000`).
 3. The quote is searched exactly, then with fuzzy matching ([RapidFuzz](https://github.com/rapidfuzz/RapidFuzz)).
    Below a score of 90 out of 100 the finding is dropped, and the report shows how many were.
-4. For a match, the model's quote and location are replaced with the verbatim source text and its real position.
-5. A critic pass removes false positives and looks for missed defects. Its new findings go through the same check.
+4. Similar is not the same: "up to 900 days" and "up to 300 days" score above 90. So a fuzzy match is compared word by
+   word. Numbers, negations, limits ("before", "after", "only") and modality ("may", "must") have to be identical,
+   other words may differ only like a typo or a word form.
+5. For a match, the model's quote and location are replaced with the verbatim source text and its real position.
+6. With one model, a critic pass removes false positives and looks for missed defects. Its new findings go through the
+   same check. With two models, they check each other instead.
 
 Requirements extracted by the LLM are checked the same way. The code is in
-[`reqcheck/verify/__init__.py`](reqcheck/verify/__init__.py) and
-[`reqcheck/ingest/document.py`](reqcheck/ingest/document.py).
+[`reqcheck/verify/`](reqcheck/verify/), [`reqcheck/ingest/document.py`](reqcheck/ingest/document.py) and
+[`reqcheck/ingest/fidelity.py`](reqcheck/ingest/fidelity.py).
 
 This proves that the quoted text exists. It does not prove that the model's reasoning about it is right, so a
 person still has to read the findings.
@@ -118,11 +137,12 @@ There are also evaluation scripts:
 
 | Command | What it does |
 |---|---|
+| `python -m eval.bench --modes code,single,critic,dual` | Compares rules only, one model, one model with a critic and two models on made-up specs with planted defects |
 | `python -m eval.mutants.run` | Injects six defects into a clean spec and checks which are found |
 | `python -m eval.run` | Recall and approximate precision against a labelled defect list |
 | `python -m eval.stability` | Overlap of findings between two uncached runs |
 
-With `--provider mock`, the first script finds all three defects meant for the rules and reports nothing on the
+With `--provider mock`, `eval.mutants.run` finds all three defects meant for the rules and reports nothing on the
 clean spec. The other three need an LLM. Quality with a real model has not been measured for the current version,
 so no recall or precision figures are given here.
 
@@ -132,6 +152,8 @@ so no recall or precision figures are given here.
 - Cross-checks expect a typical layout, such as an acceptance-criteria table with condition, action and result.
 - Tables in complex PDFs are extracted heuristically. PDFs without a text layer are transcribed by the model, so
   their quotes are checked against that transcription, not the original scan.
-- Gemini is the only real provider so far. Others can be added by implementing `LLMClient` in `reqcheck/llm/`.
+- The first reviewer is always Gemini. The second can be any OpenAI-compatible service. Whether two models actually
+  find more than one with a critic has not been measured yet; `eval.bench` is there to answer that.
+- Two models can share the same blind spot, so their agreement is not proof.
 
 Settings such as model, rate limit and parallelism are described in [`.env.example`](.env.example).

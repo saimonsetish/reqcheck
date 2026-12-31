@@ -17,9 +17,9 @@ flowchart LR
     REQ --> VER
     SET --> VER
     CHK --> REN
-    VER["7. VERIFY<br/>fuzzy-проверка цитат (rapidfuzz ≥90)<br/>dedupe · critic · recall-проход"] --> REN
+    VER["7. VERIFY<br/>цитаты: rapidfuzz ≥90 + пословная сверка<br/>чисел, отрицаний, границ · dedupe<br/>critic или перекрёстная проверка двух моделей"] --> REN
     REN["8. RENDER (Jinja2)<br/>report.md + report.docx + report.json<br/>индекс качества 0–100 · GO / GO WITH CONDITIONS / NO-GO"]
-    LLM[("LLMClient<br/>Gemini · кэш на диске<br/>retry + RPM-лимитер")] -.-> SEG & REQ & SET & CHK & VER
+    LLM[("LLMClient<br/>Gemini + вторая модель (необязательно)<br/>кэш на диске<br/>retry + RPM-лимитер")] -.-> SEG & REQ & SET & CHK & VER
 ```
 
 Принципы: детерминированный код везде, где возможно; несколько крупных вызовов вместо многих мелких;
