@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -57,17 +58,23 @@ class CachedClient(LLMClient):
             except Exception:
                 path.unlink(missing_ok=True)
         obj = self.inner.generate(system=system, prompt=prompt, schema=schema, tag=tag, pdf_bytes=pdf_bytes)
-        path.write_text(obj.model_dump_json(), encoding="utf-8")
+        tmp = path.with_suffix(".tmp")  # atomic write: an interrupted run never leaves a half-written cache entry
+        tmp.write_text(obj.model_dump_json(), encoding="utf-8")
+        tmp.replace(path)
         return obj
 
 
 class RateLimiter:
+    """Thread-safe minimal-interval limiter (safe to share between parallel LLM stages)."""
+
     def __init__(self, rpm: int) -> None:
         self.min_interval = 60.0 / max(rpm, 1)
         self._last = 0.0
+        self._lock = threading.Lock()
 
     def wait(self) -> None:
-        delta = time.monotonic() - self._last
-        if self._last and delta < self.min_interval:
-            time.sleep(self.min_interval - delta)
-        self._last = time.monotonic()
+        with self._lock:
+            delta = time.monotonic() - self._last
+            if self._last and delta < self.min_interval:
+                time.sleep(self.min_interval - delta)
+            self._last = time.monotonic()
